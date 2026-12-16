@@ -1,11 +1,27 @@
 import type {
   DownloadTask,
   ExtensionSettings,
+  GuardAlert,
+  GuardReason,
   MediaItem,
   PageContext,
+  Platform,
   RuntimeMessage,
 } from '@shared/types';
-import { formatDownloadFilename, resolveDownloadPlan } from '@shared/utils';
+import {
+  detectPageContext,
+  formatDownloadFilename,
+  resolveDownloadPlan,
+} from '@shared/utils';
+import {
+  extractMediaFromPayload,
+  parseGraphQLResponseText,
+} from '../injected/parser';
+import {
+  extractInstagramMediaFromPayload,
+  isInstagramHostname,
+  parseInstagramHydrationScripts,
+} from '../injected/ig-parser';
 
 export const MAX_DOWNLOAD_RETRIES = 2;
 
@@ -185,13 +201,32 @@ export function extractFullResPhotoUrlFromHtml(html: string, fbid?: string): str
  * Fetches Facebook's photo permalink page with credentials to resolve the full-resolution image URL,
  * falling back gracefully to `item.hdUrl || item.url` on any error or missing match.
  */
-export async function resolveFullResPhotoUrl(
+export function resolveFullResPhotoUrl(
   item: MediaItem,
   fetchImpl: typeof fetch = fetch,
   timeoutMs = 12_000,
+  forceRefresh = false,
+): Promise<string> {
+  return resolveFullResPhotoUrlInternal(item, fetchImpl, timeoutMs, forceRefresh);
+}
+
+async function resolveFullResPhotoUrlInternal(
+  item: MediaItem,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = 12_000,
+  forceRefresh = false,
 ): Promise<string> {
   const fallbackUrl = item.hdUrl || item.url;
-  if (!shouldResolveFullResPhoto(item)) {
+  if (item.type !== 'photo') {
+    return fallbackUrl;
+  }
+  if (
+    item.platform === 'instagram' ||
+    (item.permalink && /^https?:\/\/(?:[^/]+\.)?(?:instagram\.com|instagr\.am)\//i.test(item.permalink))
+  ) {
+    return fallbackUrl;
+  }
+  if (!forceRefresh && !shouldResolveFullResPhoto(item)) {
     return fallbackUrl;
   }
 
@@ -226,6 +261,324 @@ export async function resolveFullResPhotoUrl(
   }
 }
 
+const SCRIPT_TAG_RE = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+const REFRESH_TIMEOUT_MS = 12_000;
+
+export class GuardDetectedError extends Error {
+  readonly alert: GuardAlert;
+
+  constructor(alert: GuardAlert, message?: string) {
+    super(message || `Guard triggered (${alert.reason}) on ${alert.platform}`);
+    this.name = 'GuardDetectedError';
+    this.alert = alert;
+  }
+}
+
+function inferItemPlatform(item: MediaItem): Platform {
+  if (item.platform) return item.platform;
+  if (item.permalink) {
+    try {
+      const host = new URL(item.permalink).hostname.toLowerCase();
+      if (isInstagramHostname(host)) return 'instagram';
+    } catch {
+      // Ignore invalid URL
+    }
+  }
+  if (item.shortcode && (!item.permalink || !/facebook\.com|fb\.com/i.test(item.permalink))) {
+    return 'instagram';
+  }
+  return 'facebook';
+}
+
+function createGuardAlert(
+  reason: GuardReason,
+  platform: Platform,
+  url: string,
+  statusCode?: number,
+): GuardAlert {
+  return {
+    id: `guard_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    reason,
+    platform,
+    url,
+    statusCode,
+    triggeredAt: Date.now(),
+    autoPaused: true,
+  };
+}
+
+function detectGuardFromResponse(
+  response: Response,
+  fallbackUrl: string,
+  platform: Platform,
+): GuardAlert | null {
+  const finalUrl = response.url || response.headers?.get?.('location') || fallbackUrl;
+  if (response.status === 429) {
+    return createGuardAlert('rate_limit_429', platform, finalUrl, 429);
+  }
+  if (/\/checkpoint\b|\/challenge\b/i.test(finalUrl)) {
+    return createGuardAlert('checkpoint', platform, finalUrl, response.status || undefined);
+  }
+  if (/\/accounts\/login\b|\/login\.php\b|facebook\.com\/login\b/i.test(finalUrl)) {
+    return createGuardAlert('login_wall', platform, finalUrl, response.status || undefined);
+  }
+  return null;
+}
+
+function extractJsonScriptPayloadsFromHtml(html: string): unknown[] {
+  if (!html) return [];
+  const payloads: unknown[] = [];
+  let match: RegExpExecArray | null;
+  SCRIPT_TAG_RE.lastIndex = 0;
+
+  while ((match = SCRIPT_TAG_RE.exec(html)) !== null) {
+    const attrs = match[1] ?? '';
+    const isJsonScript =
+      /\btype\s*=\s*["']application\/json["']/i.test(attrs) || /\bdata-sjs\b/i.test(attrs);
+    if (!isJsonScript) continue;
+    const raw = match[2]?.trim() ?? '';
+    if (raw.length < 20) continue;
+    const parsed = parseGraphQLResponseText(raw);
+    if (parsed.length > 0) {
+      payloads.push(...parsed);
+    }
+  }
+  return payloads;
+}
+
+function pickRefreshedMatch(candidates: MediaItem[], original: MediaItem): MediaItem | null {
+  if (candidates.length === 0) return null;
+
+  const exactId = candidates.find((c) => c.id === original.id && c.type === original.type);
+  if (exactId) return exactId;
+
+  const sameId = candidates.find((c) => c.id === original.id);
+  if (sameId) return sameId;
+
+  if (original.shortcode) {
+    if (original.slideIndex !== undefined) {
+      const slideMatch = candidates.find(
+        (c) => c.shortcode === original.shortcode && c.slideIndex === original.slideIndex,
+      );
+      if (slideMatch) return slideMatch;
+    }
+    const shortcodeMatch = candidates.find(
+      (c) => c.shortcode === original.shortcode && c.type === original.type,
+    );
+    if (shortcodeMatch) return shortcodeMatch;
+  }
+
+  if (candidates.length === 1) {
+    return candidates[0];
+  }
+
+  const sameType = candidates.find((c) => c.type === original.type);
+  if (sameType) return sameType;
+
+  if (original.type === 'video' || original.type === 'reel') {
+    const anyVideo = candidates.find((c) => c.type === 'video' || c.type === 'reel');
+    if (anyVideo) return anyVideo;
+  }
+
+  return candidates[0] ?? null;
+}
+
+function mergeRefreshedMediaItem(original: MediaItem, fresh: MediaItem): MediaItem | null {
+  if (original.type === 'photo') {
+    const nextUrl = fresh.hdUrl || fresh.url;
+    if (!nextUrl) return null;
+    return {
+      ...original,
+      url: nextUrl,
+      hdUrl: fresh.hdUrl || nextUrl,
+      thumbnailUrl: fresh.thumbnailUrl || original.thumbnailUrl,
+    };
+  }
+
+  const hasFreshVideo = Boolean(
+    fresh.hdUrl || fresh.sdUrl || fresh.url || (fresh.dashVideoUrl && fresh.dashAudioUrl),
+  );
+  if (!hasFreshVideo) return null;
+
+  return {
+    ...original,
+    url: fresh.hdUrl || fresh.url || fresh.sdUrl || original.url,
+    hdUrl: fresh.hdUrl,
+    sdUrl: fresh.sdUrl,
+    dashVideoUrl: fresh.dashVideoUrl,
+    dashAudioUrl: fresh.dashAudioUrl,
+    needsMux: Boolean(
+      fresh.needsMux || (fresh.dashVideoUrl && fresh.dashAudioUrl && !fresh.hdUrl),
+    ),
+    thumbnailUrl: fresh.thumbnailUrl || original.thumbnailUrl,
+  };
+}
+
+/**
+ * Refreshes an expired Facebook or Instagram MediaItem by re-fetching its permalink
+ * with credentials and extracting fresh CDN URLs from SSR hydration JSON.
+ * Throws `GuardDetectedError` if HTTP 429, checkpoint, or login wall is encountered.
+ */
+export async function refreshExpiredMediaItem(
+  item: MediaItem,
+  fetchImpl: typeof fetch = fetch,
+): Promise<MediaItem | null> {
+  const platform = inferItemPlatform(item);
+
+  // 1. Facebook photo: reuse resolveFullResPhotoUrl with forceRefresh=true
+  if (platform === 'facebook' && item.type === 'photo') {
+    let detectedGuard: GuardAlert | null = null;
+    let sawOkResponse = false;
+
+    const wrappedFetch: typeof fetch = async (input, init) => {
+      const response = await fetchImpl(input, init);
+      const reqUrl = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
+      const guard = detectGuardFromResponse(response, reqUrl, 'facebook');
+      if (guard) {
+        detectedGuard = guard;
+      } else if (response.ok) {
+        sawOkResponse = true;
+      }
+      return response;
+    };
+
+    const resolvedUrl = await resolveFullResPhotoUrl(item, wrappedFetch, REFRESH_TIMEOUT_MS, true);
+    if (detectedGuard) {
+      throw new GuardDetectedError(detectedGuard);
+    }
+
+    const fallbackUrl = item.hdUrl || item.url;
+    if (!resolvedUrl || (!sawOkResponse && resolvedUrl === fallbackUrl)) {
+      return null;
+    }
+
+    return {
+      ...item,
+      url: resolvedUrl,
+      hdUrl: resolvedUrl,
+    };
+  }
+
+  // 2. Facebook video / reel with permalink
+  if (platform === 'facebook') {
+    if (!item.permalink || !/^https?:\/\//i.test(item.permalink)) {
+      return null;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
+    try {
+      const response = await fetchImpl(item.permalink, {
+        credentials: 'include',
+        signal: controller.signal,
+      });
+
+      const guard = detectGuardFromResponse(response, item.permalink, 'facebook');
+      if (guard) {
+        throw new GuardDetectedError(guard);
+      }
+      if (!response.ok) {
+        return null;
+      }
+
+      const html = await response.text();
+      const payloads = extractJsonScriptPayloadsFromHtml(html);
+      const ctx = detectPageContext(item.permalink);
+      const extracted: MediaItem[] = [];
+      for (const payload of payloads) {
+        extracted.push(
+          ...extractMediaFromPayload(payload, {
+            pageUrl: item.permalink,
+            pageKey: item.pageKey || ctx.pageKey,
+            pageName: item.pageName || ctx.pageName,
+          }),
+        );
+      }
+
+      const matched = pickRefreshedMatch(extracted, item);
+      if (!matched) {
+        return null;
+      }
+      return mergeRefreshedMediaItem(item, matched);
+    } catch (err) {
+      if (err instanceof GuardDetectedError) {
+        throw err;
+      }
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 3. Instagram photo / video / reel / carousel slide
+  const targetUrl =
+    item.permalink && /^https?:\/\/(?:[^/]+\.)?(?:instagram\.com|instagr\.am)\//i.test(item.permalink)
+      ? item.permalink
+      : item.shortcode
+        ? `https://www.instagram.com/${item.type === 'reel' ? 'reel' : 'p'}/${encodeURIComponent(item.shortcode)}/`
+        : null;
+
+  if (!targetUrl) {
+    return null;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(targetUrl, {
+      credentials: 'include',
+      signal: controller.signal,
+    });
+
+    const guard = detectGuardFromResponse(response, targetUrl, 'instagram');
+    if (guard) {
+      throw new GuardDetectedError(guard);
+    }
+    if (!response.ok) {
+      return null;
+    }
+
+    const html = await response.text();
+    let extracted: MediaItem[] = [];
+
+    if (typeof DOMParser !== 'undefined') {
+      try {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        extracted = parseInstagramHydrationScripts(doc, targetUrl);
+      } catch {
+        extracted = [];
+      }
+    }
+
+    if (extracted.length === 0) {
+      const payloads = extractJsonScriptPayloadsFromHtml(html);
+      const ctx = detectPageContext(targetUrl);
+      for (const payload of payloads) {
+        extracted.push(
+          ...extractInstagramMediaFromPayload(payload, {
+            pageUrl: targetUrl,
+            pageKey: item.pageKey || ctx.pageKey,
+            pageName: item.pageName || ctx.pageName,
+          }),
+        );
+      }
+    }
+
+    const matched = pickRefreshedMatch(extracted, item);
+    if (!matched) {
+      return null;
+    }
+    return mergeRefreshedMediaItem(item, matched);
+  } catch (err) {
+    if (err instanceof GuardDetectedError) {
+      throw err;
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface ChromeDownloadOptions {
   url: string;
   filename: string;
@@ -246,6 +599,7 @@ export interface QueueAdapter {
   getSettings: () => ExtensionSettings;
   getPageContext: (pageKey: string) => Partial<PageContext> | undefined;
   resolvePhotoUrl: (item: MediaItem) => Promise<string>;
+  refreshMediaItem?: (item: MediaItem) => Promise<MediaItem | null>;
   startDownload: (
     options: ChromeDownloadOptions,
     onDownloadProgress?: (bytesLoaded: number, bytesTotal?: number) => void,
@@ -256,6 +610,7 @@ export interface QueueAdapter {
   revokeObjectUrl: (objectUrl: string) => Promise<void>;
   onQueueUpdated: (tasks: DownloadTask[], queuePaused: boolean) => void;
   onTaskCompleted: (task: DownloadTask) => Promise<void>;
+  onGuardTriggered?: (alert: GuardAlert) => void;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -264,9 +619,38 @@ const defaultSleep = (ms: number) =>
     setTimeout(resolve, ms);
   });
 
+const EXPIRED_URL_ERROR_RE =
+  /(?:^|[^0-9])(403|410)(?:[^0-9]|$)|FORBIDDEN|EXPIRED|SERVER_FORBIDDEN|SERVER_BAD_CONTENT/i;
+const GUARD_ERROR_RE =
+  /(?:^|[^0-9])429(?:[^0-9]|$)|TOO_MANY_REQUESTS|RATE_LIMIT|CHECKPOINT|LOGIN_WALL/i;
+
 function isUserCancelledError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /USER_CANCELED|CANCELLED|CANCELED/i.test(msg);
+}
+
+function isExpiredUrlError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return EXPIRED_URL_ERROR_RE.test(msg);
+}
+
+function isGuardError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return GUARD_ERROR_RE.test(msg);
+}
+
+function buildGuardAlertFromError(item: MediaItem, url: string, err: unknown): GuardAlert {
+  const msg = err instanceof Error ? err.message : String(err);
+  let reason: GuardReason = 'rate_limit_429';
+  let statusCode: number | undefined;
+  if (/CHECKPOINT/i.test(msg)) {
+    reason = 'checkpoint';
+  } else if (/LOGIN_WALL/i.test(msg)) {
+    reason = 'login_wall';
+  } else {
+    statusCode = 429;
+  }
+  return createGuardAlert(reason, inferItemPlatform(item), item.permalink || url, statusCode);
 }
 
 export class DownloadQueueManager {
@@ -285,6 +669,79 @@ export class DownloadQueueManager {
 
   getTasks(): DownloadTask[] {
     return this.tasks.map((t) => ({ ...t }));
+  }
+
+  getSerializableSnapshot(): { tasks: DownloadTask[]; queuePaused: boolean } {
+    const tasks = this.tasks
+      .filter(
+        (t) =>
+          t.status === 'queued' ||
+          t.status === 'downloading' ||
+          t.status === 'muxing' ||
+          t.status === 'failed',
+      )
+      .map((t) => ({
+        ...t,
+        item: { ...t.item },
+      }));
+    return {
+      tasks,
+      queuePaused: this.queuePaused,
+    };
+  }
+
+  loadTasks(tasks: DownloadTask[], paused = false): void {
+    const existingIds = new Set(this.tasks.map((t) => t.id));
+    let maxCounter = this.taskCounter;
+
+    for (const raw of tasks) {
+      if (!raw || !raw.id || !raw.item) continue;
+      if (
+        raw.status !== 'queued' &&
+        raw.status !== 'downloading' &&
+        raw.status !== 'muxing' &&
+        raw.status !== 'failed'
+      ) {
+        continue;
+      }
+      if (existingIds.has(raw.id)) continue;
+
+      const wasInterrupted = raw.status === 'downloading' || raw.status === 'muxing';
+      const normalized: DownloadTask = {
+        ...raw,
+        item: { ...raw.item },
+        status: wasInterrupted ? 'queued' : raw.status,
+        progress: wasInterrupted ? 0 : raw.progress,
+        chromeDownloadId: wasInterrupted ? undefined : raw.chromeDownloadId,
+        startedAt: wasInterrupted ? undefined : raw.startedAt,
+        bytesLoaded: wasInterrupted ? undefined : raw.bytesLoaded,
+        bytesTotal: wasInterrupted ? undefined : raw.bytesTotal,
+      };
+      this.tasks.push(normalized);
+      existingIds.add(normalized.id);
+
+      const counterMatch = /_(\d+)$/.exec(raw.id);
+      if (counterMatch) {
+        const parsedCounter = Number.parseInt(counterMatch[1], 10);
+        if (Number.isFinite(parsedCounter) && parsedCounter > maxCounter) {
+          maxCounter = parsedCounter;
+        }
+      }
+    }
+
+    this.taskCounter = Math.max(this.taskCounter, maxCounter, this.tasks.length);
+    this.queuePaused = Boolean(paused);
+
+    if (this.tasks.length > 0 || this.queuePaused) {
+      this.emitQueueUpdated();
+    }
+    if (!this.queuePaused && this.tasks.some((t) => t.status === 'queued')) {
+      this.schedulePump();
+    }
+  }
+
+  hydrateTasks(tasks: DownloadTask[], paused = false): void {
+    this.loadTasks(tasks, paused);
   }
 
   isPaused(): boolean {
@@ -470,6 +927,7 @@ export class DownloadQueueManager {
         nextTask.status = 'downloading';
         nextTask.startedAt = Date.now();
         nextTask.progress = 0;
+        nextTask.error = undefined;
         this.emitQueueUpdated();
 
         void this.runTask(nextTask).finally(() => {
@@ -524,6 +982,11 @@ export class DownloadQueueManager {
         return;
       }
 
+      if (err instanceof GuardDetectedError) {
+        this.emitQueueUpdated();
+        return;
+      }
+
       task.status = 'failed';
       task.error = err instanceof Error ? err.message : String(err);
       this.emitQueueUpdated();
@@ -534,16 +997,51 @@ export class DownloadQueueManager {
     return task.status === 'cancelled';
   }
 
-  private async executeMuxOrFallback(
+  private handleGuardFailure(task: DownloadTask, alert: GuardAlert): void {
+    task.status = 'queued';
+    task.progress = 0;
+    task.chromeDownloadId = undefined;
+    task.error = alert.reason;
+    this.queuePaused = true;
+    this.emitQueueUpdated();
+    this.adapter.onGuardTriggered?.(alert);
+  }
+
+  private async tryRefreshTaskItem(task: DownloadTask, currentUrl: string): Promise<string | null> {
+    if (!this.adapter.refreshMediaItem) {
+      return null;
+    }
+    try {
+      const refreshed = await this.adapter.refreshMediaItem(task.item);
+      if (!refreshed) {
+        return null;
+      }
+      task.item = { ...task.item, ...refreshed };
+      const settings = this.adapter.getSettings();
+      const nextPlan = resolveDownloadPlan(task.item, settings.videoQualityMode);
+      if (task.item.type === 'photo') {
+        return task.item.hdUrl || task.item.url || currentUrl;
+      }
+      return nextPlan.directUrl || task.item.hdUrl || task.item.sdUrl || task.item.url || currentUrl;
+    } catch (err) {
+      if (err instanceof GuardDetectedError) {
+        this.handleGuardFailure(task, err.alert);
+        throw err;
+      }
+      if (isGuardError(err)) {
+        const alert = buildGuardAlertFromError(task.item, currentUrl, err);
+        this.handleGuardFailure(task, alert);
+        throw new GuardDetectedError(alert);
+      }
+      return null;
+    }
+  }
+
+  private async runSingleMuxAttempt(
     task: DownloadTask,
     dashVideoUrl: string,
     dashAudioUrl: string,
-    fallbackDirectUrl?: string,
-  ): Promise<void> {
-    task.status = 'muxing';
-    task.progress = 1;
-    this.emitQueueUpdated();
-
+  ): Promise<{ muxResult: MuxResponse | null; muxError: Error | null }> {
     const requestId = `mux_${task.id}_${Date.now()}`;
     let muxResult: MuxResponse | null = null;
     let muxError: Error | null = null;
@@ -569,11 +1067,62 @@ export class DownloadQueueManager {
       muxError = err instanceof Error ? err : new Error(String(err));
     }
 
+    return { muxResult, muxError };
+  }
+
+  private async executeMuxOrFallback(
+    task: DownloadTask,
+    dashVideoUrl: string,
+    dashAudioUrl: string,
+    fallbackDirectUrl?: string,
+  ): Promise<void> {
+    task.status = 'muxing';
+    task.progress = 1;
+    this.emitQueueUpdated();
+
+    let { muxResult, muxError } = await this.runSingleMuxAttempt(task, dashVideoUrl, dashAudioUrl);
+
     if (this.isTaskCancelled(task)) {
       if (muxResult?.objectUrl) {
         await this.adapter.revokeObjectUrl(muxResult.objectUrl).catch(() => {});
       }
       return;
+    }
+
+    if (muxError && isGuardError(muxError)) {
+      const alert = buildGuardAlertFromError(task.item, dashVideoUrl, muxError);
+      this.handleGuardFailure(task, alert);
+      throw new GuardDetectedError(alert, muxError.message);
+    }
+
+    let nextFallbackUrl = fallbackDirectUrl;
+    if ((!muxResult?.success || !muxResult.objectUrl) && muxError && isExpiredUrlError(muxError) && this.adapter.refreshMediaItem) {
+      const refreshedUrl = await this.tryRefreshTaskItem(task, fallbackDirectUrl || dashVideoUrl);
+      const settings = this.adapter.getSettings();
+      const refreshedPlan = resolveDownloadPlan(task.item, settings.videoQualityMode);
+      nextFallbackUrl = refreshedPlan.directUrl || refreshedUrl || nextFallbackUrl;
+
+      if (refreshedPlan.dashVideoUrl && refreshedPlan.dashAudioUrl && !this.isTaskCancelled(task)) {
+        const retryAttempt = await this.runSingleMuxAttempt(
+          task,
+          refreshedPlan.dashVideoUrl,
+          refreshedPlan.dashAudioUrl,
+        );
+        muxResult = retryAttempt.muxResult;
+        muxError = retryAttempt.muxError;
+
+        if (this.isTaskCancelled(task)) {
+          if (muxResult?.objectUrl) {
+            await this.adapter.revokeObjectUrl(muxResult.objectUrl).catch(() => {});
+          }
+          return;
+        }
+        if (muxError && isGuardError(muxError)) {
+          const alert = buildGuardAlertFromError(task.item, refreshedPlan.dashVideoUrl, muxError);
+          this.handleGuardFailure(task, alert);
+          throw new GuardDetectedError(alert, muxError.message);
+        }
+      }
     }
 
     if (muxResult?.success && muxResult.objectUrl) {
@@ -590,12 +1139,12 @@ export class DownloadQueueManager {
     }
 
     // Fallback to progressive directUrl if available
-    if (fallbackDirectUrl) {
+    if (nextFallbackUrl) {
       task.status = 'downloading';
       task.progress = 0;
       task.error = undefined;
       this.emitQueueUpdated();
-      await this.downloadWithRetries(task, fallbackDirectUrl, MAX_DOWNLOAD_RETRIES);
+      await this.downloadWithRetries(task, nextFallbackUrl, MAX_DOWNLOAD_RETRIES);
       return;
     }
 
@@ -607,6 +1156,7 @@ export class DownloadQueueManager {
     url: string,
     maxRetries: number,
   ): Promise<void> {
+    let currentUrl = url;
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
@@ -627,12 +1177,19 @@ export class DownloadQueueManager {
         if (this.isTaskCancelled(task)) {
           return;
         }
+
+        if (this.adapter.refreshMediaItem && (isExpiredUrlError(lastError) || attempt >= 1)) {
+          const refreshedUrl = await this.tryRefreshTaskItem(task, currentUrl);
+          if (refreshedUrl) {
+            currentUrl = refreshedUrl;
+          }
+        }
       }
 
       try {
         await this.adapter.startDownload(
           {
-            url,
+            url: currentUrl,
             filename: task.filename,
             conflictAction: 'uniquify',
           },
@@ -655,6 +1212,15 @@ export class DownloadQueueManager {
         lastError = err;
         if (this.isTaskCancelled(task) || isUserCancelledError(err)) {
           throw err;
+        }
+        if (err instanceof GuardDetectedError) {
+          this.handleGuardFailure(task, err.alert);
+          throw err;
+        }
+        if (isGuardError(err)) {
+          const alert = buildGuardAlertFromError(task.item, currentUrl, err);
+          this.handleGuardFailure(task, alert);
+          throw new GuardDetectedError(alert, err instanceof Error ? err.message : String(err));
         }
       }
     }

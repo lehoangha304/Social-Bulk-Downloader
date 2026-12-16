@@ -58,7 +58,9 @@ interface WalkContext {
   caption?: string;
   authorName?: string;
   permalink?: string;
+  albumName?: string;
   isReelContext?: boolean;
+  isStoryContext?: boolean;
 }
 
 interface ImageCandidate {
@@ -445,6 +447,75 @@ function extractAuthorName(obj: Record<string, unknown>): string | undefined {
     }
   }
   return undefined;
+}
+
+function extractAlbumName(obj: Record<string, unknown>): string | undefined {
+  if (isPlainRecord(obj.album)) {
+    if (typeof obj.album.name === 'string' && obj.album.name.trim()) {
+      return obj.album.name.trim();
+    }
+    if (
+      isPlainRecord(obj.album.title) &&
+      typeof obj.album.title.text === 'string' &&
+      obj.album.title.text.trim()
+    ) {
+      return obj.album.title.text.trim();
+    }
+  }
+  if (isPlainRecord(obj.media_set)) {
+    if (
+      isPlainRecord(obj.media_set.title) &&
+      typeof obj.media_set.title.text === 'string' &&
+      obj.media_set.title.text.trim()
+    ) {
+      return obj.media_set.title.text.trim();
+    }
+    if (typeof obj.media_set.name === 'string' && obj.media_set.name.trim()) {
+      return obj.media_set.name.trim();
+    }
+  }
+  const typename = typeof obj.__typename === 'string' ? obj.__typename : '';
+  if (
+    typename === 'Album' ||
+    typename === 'MediaSet' ||
+    typename === 'PhotoAlbum' ||
+    typename === 'PagePhotoAlbum' ||
+    typename.endsWith('MediaSet')
+  ) {
+    if (isPlainRecord(obj.title) && typeof obj.title.text === 'string' && obj.title.text.trim()) {
+      return obj.title.text.trim();
+    }
+    if (typeof obj.name === 'string' && obj.name.trim()) {
+      return obj.name.trim();
+    }
+  }
+  return undefined;
+}
+
+function isStoryContainerOrNode(
+  obj: Record<string, unknown>,
+  permalink?: string,
+): boolean {
+  if (obj.is_story === true || obj.is_story === 1) return true;
+  const typename = typeof obj.__typename === 'string' ? obj.__typename : '';
+  if (
+    typename === 'UnifiedStoryBucket' ||
+    typename === 'StoryBucket' ||
+    typename === 'StoryCard' ||
+    /StoryBucket|StoryCard/i.test(typename)
+  ) {
+    return true;
+  }
+  if (obj.bucket_type !== undefined && obj.bucket_type !== null) {
+    return true;
+  }
+  if (isPlainRecord(obj.story_bucket) || isPlainRecord(obj.story_card)) {
+    return true;
+  }
+  if (permalink && /\/stories\//i.test(permalink)) {
+    return true;
+  }
+  return false;
 }
 
 function isFacebookPermalink(url: string): boolean {
@@ -836,6 +907,14 @@ function extractVideoItem(
     extractAuthorName(obj) ??
     (creationStory ? extractAuthorName(creationStory) : undefined) ??
     ctx.authorName;
+  const albumName =
+    extractAlbumName(obj) ??
+    (creationStory ? extractAlbumName(creationStory) : undefined) ??
+    ctx.albumName;
+  const isStory =
+    ctx.isStoryContext ||
+    isStoryContainerOrNode(obj, rawPermalink) ||
+    (creationStory ? isStoryContainerOrNode(creationStory, creationStoryPermalink) : false);
 
   return {
     id,
@@ -855,6 +934,8 @@ function extractVideoItem(
     createdAt,
     discoveredAt,
     permalink,
+    albumName,
+    ...(isStory ? { isStory: true } : {}),
     caption,
     authorName,
     source: 'network',
@@ -870,6 +951,13 @@ const NON_PHOTO_TYPENAMES = new Set([
   'ProfilePicture',
   'Actor',
   'Story',
+  'StoryBucket',
+  'UnifiedStoryBucket',
+  'StoryCard',
+  'Album',
+  'MediaSet',
+  'PhotoAlbum',
+  'PagePhotoAlbum',
   'Comment',
   'Video',
   'Reel',
@@ -878,7 +966,7 @@ const NON_PHOTO_TYPENAMES = new Set([
   'Image',
 ]);
 
-function isPhotoObject(obj: Record<string, unknown>): boolean {
+function isPhotoObject(obj: Record<string, unknown>, ctx?: WalkContext): boolean {
   const typename = typeof obj.__typename === 'string' ? obj.__typename : '';
   if (typename === 'Photo' || typename === 'AlbumPhoto' || typename === 'EntPhoto') {
     return true;
@@ -900,7 +988,11 @@ function isPhotoObject(obj: Record<string, unknown>): boolean {
   const hasId = Boolean(extractStringId(obj.fbid) ?? extractStringId(obj.id));
   const permalink = extractPermalink(obj);
   const looksLikePhotoLink = Boolean(permalink && /\/photo(?:\.php|\/|\?)/i.test(permalink));
-  return hasId && (looksLikePhotoLink || typeof obj.accessibility_caption === 'string');
+  const looksLikeStoryPhoto = Boolean(
+    ctx?.isStoryContext &&
+      (isPlainRecord(obj.story_card) || (permalink && /\/stories\//i.test(permalink))),
+  );
+  return hasId && (looksLikePhotoLink || looksLikeStoryPhoto || typeof obj.accessibility_caption === 'string');
 }
 
 function extractPhotoItem(
@@ -954,6 +1046,8 @@ function extractPhotoItem(
     `photo_${hashString(best.url)}`;
 
   const permalink = rawPermalink ?? `https://www.facebook.com/photo/?fbid=${id}`;
+  const albumName = extractAlbumName(obj) ?? ctx.albumName;
+  const isStory = ctx.isStoryContext || isStoryContainerOrNode(obj, rawPermalink);
 
   return {
     id,
@@ -968,30 +1062,47 @@ function extractPhotoItem(
     createdAt: extractCreatedAt(obj) ?? ctx.createdAt,
     discoveredAt,
     permalink,
+    albumName,
+    ...(isStory ? { isStory: true } : {}),
     caption: extractCaption(obj) ?? ctx.caption,
     authorName: extractAuthorName(obj) ?? ctx.authorName,
     source: 'network',
   };
 }
 
+const STORY_SUBTREE_KEYS = new Set([
+  'story_bucket',
+  'story_buckets',
+  'story_card',
+  'story_cards',
+  'unified_stories',
+  'unified_stories_with_seen_state',
+  'story_media',
+]);
+
 function buildChildContext(obj: Record<string, unknown>, parent: WalkContext): WalkContext {
   const createdAt = extractCreatedAt(obj) ?? parent.createdAt;
   const caption = extractCaption(obj) ?? parent.caption;
   const authorName = extractAuthorName(obj) ?? parent.authorName;
   const permalink = extractPermalink(obj) ?? parent.permalink;
+  const albumName = extractAlbumName(obj) ?? parent.albumName;
   const isReelContext =
     parent.isReelContext ||
     obj.is_reel === true ||
     obj.short_form_video_context !== undefined ||
     (typeof obj.video_view_type === 'string' && obj.video_view_type.toUpperCase().includes('REEL')) ||
     (typeof permalink === 'string' && /\/reels?\//i.test(permalink));
+  const isStoryContext =
+    parent.isStoryContext || isStoryContainerOrNode(obj, permalink);
 
   if (
     createdAt === parent.createdAt &&
     caption === parent.caption &&
     authorName === parent.authorName &&
     permalink === parent.permalink &&
-    isReelContext === parent.isReelContext
+    albumName === parent.albumName &&
+    isReelContext === parent.isReelContext &&
+    isStoryContext === parent.isStoryContext
   ) {
     return parent;
   }
@@ -1001,7 +1112,9 @@ function buildChildContext(obj: Record<string, unknown>, parent: WalkContext): W
     caption,
     authorName,
     permalink,
+    albumName,
     isReelContext,
+    isStoryContext,
   };
 }
 
@@ -1056,6 +1169,8 @@ function dedupeNetworkItems(items: MediaItem[]): MediaItem[] {
       createdAt: prev.createdAt ?? next.createdAt,
       discoveredAt: Math.min(prev.discoveredAt, next.discoveredAt),
       permalink: next.permalink || prev.permalink,
+      albumName: next.albumName || prev.albumName,
+      ...(prev.isStory || next.isStory ? { isStory: true } : {}),
       caption: next.caption || prev.caption,
       authorName: next.authorName || prev.authorName,
       pageName: next.pageName || prev.pageName,
@@ -1084,6 +1199,8 @@ export function extractMediaFromPayload(
   const pageName = options.pageName || (pageCtx.pageName !== pageCtx.pageKey ? pageCtx.pageName : undefined);
   const isReelsPage =
     pageCtx.tabType === 'reels' || /\/reels?(?:\/|$|\?)/i.test(options.pageUrl);
+  const isStoriesPage =
+    pageCtx.tabType === 'stories' || /\/stories(?:\/|$|\?)/i.test(options.pageUrl);
 
   const collected: MediaItem[] = [];
   const ancestors = new Set<object>();
@@ -1122,7 +1239,7 @@ export function extractMediaFromPayload(
           collected.push(videoItem);
           skipDeliveryChildren = true;
         }
-      } else if (isPhotoObject(obj)) {
+      } else if (isPhotoObject(obj, childCtx)) {
         const photoItem = extractPhotoItem(
           obj,
           childCtx,
@@ -1143,7 +1260,11 @@ export function extractMediaFromPayload(
         }
         const val = obj[key];
         if (val !== null && typeof val === 'object') {
-          walk(val, childCtx, depth + 1);
+          const nextCtx =
+            STORY_SUBTREE_KEYS.has(key) && !childCtx.isStoryContext
+              ? { ...childCtx, isStoryContext: true }
+              : childCtx;
+          walk(val, nextCtx, depth + 1);
         }
       }
     } finally {
@@ -1151,7 +1272,7 @@ export function extractMediaFromPayload(
     }
   }
 
-  walk(payload, {}, 0);
+  walk(payload, isStoriesPage ? { isStoryContext: true } : {}, 0);
   return dedupeNetworkItems(collected);
 }
 
@@ -1201,6 +1322,11 @@ export function parseHydrationScripts(
       content.includes('"images"') ||
       content.includes('Photo') ||
       content.includes('Video') ||
+      content.includes('Album') ||
+      content.includes('MediaSet') ||
+      content.includes('StoryBucket') ||
+      content.includes('story_bucket') ||
+      content.includes('story_card') ||
       content.includes('RelayPrefetchedStreamCache') ||
       content.includes('ScheduledServerJS');
 

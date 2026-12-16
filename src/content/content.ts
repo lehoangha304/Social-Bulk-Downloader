@@ -24,6 +24,7 @@ import {
   InlineButtonManager,
   isLikelyAvatarOrIcon,
   sendDownloadSingleMessage,
+  sendEnqueueDownloadsMessage,
   type MediaLookupQuery,
 } from './inline-buttons';
 
@@ -68,7 +69,7 @@ function hasItemUpgraded(prev: MediaItem, next: MediaItem): boolean {
   );
 }
 
-class ContentController {
+export class ContentController {
   private currentContext: PageContext;
   private settings: ExtensionSettings = createDefaultSettings();
   private mediaItems: MediaItem[] = [];
@@ -108,10 +109,19 @@ class ContentController {
       getLanguage: (): LanguageCode => this.settings.language,
       getPageContext: (): PageContext => this.currentContext,
       lookupMediaItem: (query) => this.lookupMediaItem(query),
+      lookupCarouselSlides: (shortcode) => this.lookupCarouselSlides(shortcode),
       resolveInstagramShortcode: (shortcode, preferredType) =>
         this.resolveInstagramShortcode(shortcode, preferredType),
+      resolveInstagramShortcodeAll: (shortcode) =>
+        this.resolveInstagramShortcodeAll(shortcode),
       sendDownloadSingle: (item, ctx) => sendDownloadSingleMessage(item, ctx),
+      sendEnqueueDownloads: (items, ctx) =>
+        sendEnqueueDownloadsMessage(items, ctx),
     });
+  }
+
+  getScanStatus(): ScanStatus {
+    return this.autoScroll.getStatus();
   }
 
   init(): void {
@@ -191,9 +201,29 @@ class ContentController {
             data.title ?? document.title,
           );
           break;
+        case 'GUARD_TRIGGERED':
+          this.handleGuardTriggered(data);
+          break;
         default:
           break;
       }
+    });
+  }
+
+  private handleGuardTriggered(
+    data: Partial<Extract<WindowBridgeMessage, { type: 'GUARD_TRIGGERED' }>>,
+  ): void {
+    if (!data.reason) return;
+    if (this.autoScroll.getStatus().state === 'scanning') {
+      this.autoScroll.pause();
+    }
+    void sendRuntimeMessage({
+      type: 'GUARD_TRIGGERED',
+      reason: data.reason,
+      platform: data.platform || this.currentContext.platform || 'facebook',
+      statusCode: data.statusCode,
+      url: data.url || window.location.href,
+      tabId: this.currentContext.tabId,
     });
   }
 
@@ -505,29 +535,80 @@ class ContentController {
     return null;
   }
 
+  lookupCarouselSlides(shortcode: string): MediaItem[] {
+    if (!shortcode) return [];
+    const candidates: MediaItem[] = [];
+    for (const item of this.mediaItems) {
+      if (item.shortcode === shortcode) {
+        candidates.push(item);
+      }
+    }
+    for (const item of this.recentById.values()) {
+      if (item.shortcode === shortcode) {
+        candidates.push(item);
+      }
+    }
+    if (candidates.length === 0) return [];
+    const { items } = mergeMediaItems([], candidates);
+    return items.sort((a, b) => (a.slideIndex ?? 0) - (b.slideIndex ?? 0));
+  }
+
+  async resolveInstagramShortcodeAll(
+    shortcode: string,
+    preferredType?: MediaItem['type'],
+  ): Promise<MediaItem[]> {
+    if (!shortcode) return [];
+
+    const paths: Array<'p' | 'reel'> =
+      preferredType === 'reel' ? ['reel', 'p'] : ['p', 'reel'];
+
+    for (const pathType of paths) {
+      try {
+        const targetUrl = `https://www.instagram.com/${pathType}/${encodeURIComponent(shortcode)}/`;
+        const res = await fetch(targetUrl, { credentials: 'include' });
+        if (!res.ok) continue;
+        const html = await res.text();
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const parsed = parseInstagramHydrationScripts(doc, targetUrl, Date.now());
+        if (parsed.length === 0) continue;
+        this.ingestCapturedItems(parsed);
+
+        const cached = this.lookupCarouselSlides(shortcode);
+        if (cached.length > 0) {
+          return cached;
+        }
+        const matching = parsed.filter((item) => item.shortcode === shortcode);
+        const slides = matching.length > 0 ? matching : parsed;
+        return [...slides].sort(
+          (a, b) => (a.slideIndex ?? 0) - (b.slideIndex ?? 0),
+        );
+      } catch {
+        // Try next path or fall back to cached slides
+      }
+    }
+
+    return this.lookupCarouselSlides(shortcode);
+  }
+
   private async resolveInstagramShortcode(
     shortcode: string,
     preferredType?: MediaItem['type'],
   ): Promise<MediaItem | null> {
-    try {
-      const pathType = preferredType === 'reel' ? 'reel' : 'p';
-      const targetUrl = `https://www.instagram.com/${pathType}/${encodeURIComponent(shortcode)}/`;
-      const res = await fetch(targetUrl, { credentials: 'include' });
-      if (!res.ok) return null;
-      const html = await res.text();
-      const doc = new DOMParser().parseFromString(html, 'text/html');
-      const items = parseInstagramHydrationScripts(doc, targetUrl, Date.now());
-      if (items.length === 0) return null;
-      this.ingestCapturedItems(items);
-      return (
-        items.find((i) => i.shortcode === shortcode && (!preferredType || i.type === preferredType)) ||
-        items.find((i) => i.shortcode === shortcode) ||
-        items[0] ||
-        null
-      );
-    } catch {
-      return null;
-    }
+    const slides = await this.resolveInstagramShortcodeAll(
+      shortcode,
+      preferredType,
+    );
+    if (slides.length === 0) return null;
+    return (
+      slides.find(
+        (i) =>
+          i.shortcode === shortcode &&
+          (!preferredType || i.type === preferredType),
+      ) ||
+      slides.find((i) => i.shortcode === shortcode) ||
+      slides[0] ||
+      null
+    );
   }
 
   /**
@@ -542,13 +623,22 @@ class ContentController {
     const seenKeys = new Set<string>();
     const now = Date.now();
     const ctx = this.currentContext;
+    const isStory = ctx.tabType === 'stories';
 
     if (ctx.platform === 'instagram') {
       const igImgs = document.querySelectorAll<HTMLImageElement>(
-        'article img[src*="cdninstagram.com"], article img[src*="fbcdn.net"], main img[src*="cdninstagram.com"], main img[src*="fbcdn.net"], div[role="dialog"] img[src*="cdninstagram.com"], div[role="dialog"] img[src*="fbcdn.net"]',
+        isStory
+          ? 'img[src*="cdninstagram.com"], img[src*="fbcdn.net"]'
+          : 'article img[src*="cdninstagram.com"], article img[src*="fbcdn.net"], main img[src*="cdninstagram.com"], main img[src*="fbcdn.net"], div[role="dialog"] img[src*="cdninstagram.com"], div[role="dialog"] img[src*="fbcdn.net"]',
       );
 
       for (const img of igImgs) {
+        if (isStory) {
+          if (img.closest('header, nav, [role="navigation"], [aria-hidden="true"]')) {
+            continue;
+          }
+          if (img.parentElement?.querySelector('video')) continue;
+        }
         if (isLikelyAvatarOrIcon(img)) continue;
         const src = img.currentSrc || img.src;
         if (!src) continue;
@@ -573,11 +663,14 @@ class ContentController {
           width: img.naturalWidth || undefined,
           height: img.naturalHeight || undefined,
           shortcode: shortcode || undefined,
+          ...(isStory ? { isStory: true } : {}),
           permalink: anchor?.href
             ? anchor.href
             : shortcode
               ? `https://www.instagram.com/p/${shortcode}/`
-              : undefined,
+              : isStory
+                ? window.location.href
+                : undefined,
           discoveredAt: now,
           source: 'dom',
         });
@@ -585,10 +678,11 @@ class ContentController {
 
       const igVideos = document.querySelectorAll<HTMLVideoElement>('video');
       for (const video of igVideos) {
+        if (isStory && video.closest('[aria-hidden="true"]')) continue;
         const rawSrc = video.currentSrc || video.src || '';
         if (!rawSrc || !/^https?:\/\//i.test(rawSrc)) continue;
 
-        const container = video.closest<HTMLElement>('article, div[role="dialog"], main');
+        const container = video.closest<HTMLElement>('article, div[role="dialog"], main, section');
         const anchor =
           video.closest<HTMLAnchorElement>('a[href]') ||
           container?.querySelector<HTMLAnchorElement>('a[href*="/reel/"], a[href*="/p/"]');
@@ -616,7 +710,8 @@ class ContentController {
           width: video.videoWidth || undefined,
           height: video.videoHeight || undefined,
           shortcode: shortcode || undefined,
-          permalink: anchor?.href || undefined,
+          ...(isStory ? { isStory: true } : {}),
+          permalink: anchor?.href || (isStory ? window.location.href : undefined),
           discoveredAt: now,
           source: 'dom',
         });
@@ -629,10 +724,18 @@ class ContentController {
     }
 
     const photoImgs = document.querySelectorAll<HTMLImageElement>(
-      'a[href*="/photo"] img[src*="fbcdn.net"], div[role="dialog"] img[src*="fbcdn.net"], div[role="main"] img[data-visualcompletion="media-vc-image"][src*="fbcdn.net"]',
+      isStory
+        ? 'div[role="main"] img[src*="fbcdn.net"], div[role="dialog"] img[src*="fbcdn.net"], [data-pagelet*="Stories" i] img[src*="fbcdn.net"], section img[src*="fbcdn.net"], img[src*="fbcdn.net"]'
+        : 'a[href*="/photo"] img[src*="fbcdn.net"], div[role="dialog"] img[src*="fbcdn.net"], div[role="main"] img[data-visualcompletion="media-vc-image"][src*="fbcdn.net"]',
     );
 
     for (const img of photoImgs) {
+      if (isStory) {
+        if (img.closest('header, nav, [role="navigation"], [aria-hidden="true"]')) {
+          continue;
+        }
+        if (img.parentElement?.querySelector('video')) continue;
+      }
       if (isLikelyAvatarOrIcon(img)) continue;
       const src = img.currentSrc || img.src;
       if (!src) continue;
@@ -656,11 +759,14 @@ class ContentController {
         thumbnailUrl: src,
         width: img.naturalWidth || undefined,
         height: img.naturalHeight || undefined,
+        ...(isStory ? { isStory: true } : {}),
         permalink: anchor?.href
           ? anchor.href
           : fbid
             ? `https://www.facebook.com/photo/?fbid=${encodeURIComponent(fbid)}`
-            : undefined,
+            : isStory
+              ? window.location.href
+              : undefined,
         discoveredAt: now,
         source: 'dom',
       });
@@ -668,6 +774,7 @@ class ContentController {
 
     const videos = document.querySelectorAll<HTMLVideoElement>('video');
     for (const video of videos) {
+      if (isStory && video.closest('[aria-hidden="true"]')) continue;
       const rawSrc = video.currentSrc || video.src || '';
       if (!rawSrc || !/^https?:\/\//i.test(rawSrc)) continue;
 
@@ -703,7 +810,8 @@ class ContentController {
         thumbnailUrl: video.poster || undefined,
         width: video.videoWidth || undefined,
         height: video.videoHeight || undefined,
-        permalink: anchor?.href || undefined,
+        ...(isStory ? { isStory: true } : {}),
+        permalink: anchor?.href || (isStory ? window.location.href : undefined),
         discoveredAt: now,
         source: 'dom',
       });
@@ -715,5 +823,11 @@ class ContentController {
   }
 }
 
-const controller = new ContentController();
-controller.init();
+const isVitest =
+  typeof globalThis !== 'undefined' &&
+  Boolean((globalThis as Record<string, unknown>).__vitest_worker__);
+
+if (!isVitest) {
+  const controller = new ContentController();
+  controller.init();
+}

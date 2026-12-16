@@ -10,6 +10,8 @@ import type {
 
 const STYLE_ELEMENT_ID = 'fb-bd-inline-styles';
 const ATTACHED_ATTR = 'data-fb-bd-attached';
+const CAROUSEL_ATTR = 'data-fb-bd-carousel-btn';
+const CAROUSEL_ATTACHED_ATTR = 'data-fb-bd-carousel-attached';
 const BUTTON_CLASS = 'fb-bd-inline-btn';
 
 const FBID_QUERY_RE = /[?&](?:fbid|v|story_fbid)=(\d{5,})/;
@@ -129,6 +131,13 @@ function ensureInlineStyles(): void {
       top: 12px;
       right: 12px;
     }
+    .${BUTTON_CLASS}[data-variant="carousel"],
+    .${BUTTON_CLASS}[${CAROUSEL_ATTR}="1"] {
+      top: 12px;
+      left: 12px;
+      bottom: auto;
+      right: auto;
+    }
     .${BUTTON_CLASS}[data-state="busy"] {
       background: rgba(37, 99, 235, 0.9);
       cursor: wait;
@@ -166,19 +175,31 @@ export interface InlineButtonManagerOptions {
   getLanguage: () => LanguageCode;
   getPageContext: () => PageContext;
   lookupMediaItem: (query: MediaLookupQuery) => MediaItem | null;
+  lookupCarouselSlides?: (shortcode: string) => MediaItem[];
   resolveInstagramShortcode?: (
     shortcode: string,
     preferredType?: MediaType,
   ) => Promise<MediaItem | null>;
+  resolveInstagramShortcodeAll?: (shortcode: string) => Promise<MediaItem[]>;
   sendDownloadSingle: (
     item: MediaItem,
     pageContext: PageContext,
   ) => Promise<RuntimeResponse | undefined>;
+  sendEnqueueDownloads?: (
+    items: MediaItem[],
+    pageContext: PageContext,
+  ) => Promise<RuntimeResponse | undefined>;
+}
+
+interface CreateButtonOptions {
+  isCarousel?: boolean;
+  carouselCount?: number;
+  shortcode?: string | null;
 }
 
 /**
- * Attaches unobtrusive quick-download buttons on Facebook Photo Lightbox views
- * and Reels / Video players via a throttled MutationObserver.
+ * Attaches unobtrusive quick-download buttons on Facebook & Instagram Photo Lightbox views,
+ * Stories viewers, Instagram multi-slide Carousels, and Reels / Video players via a throttled MutationObserver.
  */
 export class InlineButtonManager {
   private readonly getLanguage: () => LanguageCode;
@@ -186,12 +207,20 @@ export class InlineButtonManager {
   private readonly lookupMediaItem: (
     query: MediaLookupQuery,
   ) => MediaItem | null;
+  private readonly lookupCarouselSlides?: (shortcode: string) => MediaItem[];
   private readonly resolveInstagramShortcode?: (
     shortcode: string,
     preferredType?: MediaType,
   ) => Promise<MediaItem | null>;
+  private readonly resolveInstagramShortcodeAll?: (
+    shortcode: string,
+  ) => Promise<MediaItem[]>;
   private readonly sendDownloadSingle: (
     item: MediaItem,
+    pageContext: PageContext,
+  ) => Promise<RuntimeResponse | undefined>;
+  private readonly sendEnqueueDownloads?: (
+    items: MediaItem[],
     pageContext: PageContext,
   ) => Promise<RuntimeResponse | undefined>;
 
@@ -203,8 +232,11 @@ export class InlineButtonManager {
     this.getLanguage = options.getLanguage;
     this.getPageContext = options.getPageContext;
     this.lookupMediaItem = options.lookupMediaItem;
+    this.lookupCarouselSlides = options.lookupCarouselSlides;
     this.resolveInstagramShortcode = options.resolveInstagramShortcode;
+    this.resolveInstagramShortcodeAll = options.resolveInstagramShortcodeAll;
     this.sendDownloadSingle = options.sendDownloadSingle;
+    this.sendEnqueueDownloads = options.sendEnqueueDownloads;
   }
 
   start(): void {
@@ -230,11 +262,13 @@ export class InlineButtonManager {
     );
     for (const btn of buttons) {
       if (!btn.dataset.state || btn.dataset.state === 'idle') {
+        const labelText = this.getIdleLabelForButton(btn, lang);
         const labelEl = btn.querySelector('.fb-bd-label');
         if (labelEl) {
-          labelEl.textContent = t(lang, 'inlineDownload');
+          labelEl.textContent = labelText;
         }
-        btn.title = t(lang, 'inlineDownload');
+        btn.title = labelText;
+        btn.setAttribute('aria-label', labelText);
       }
     }
   }
@@ -252,6 +286,7 @@ export class InlineButtonManager {
     ensureInlineStyles();
     this.attachPhotoViewerButtons();
     this.attachVideoAndReelButtons();
+    this.attachCarouselButtons();
   }
 
   destroy(): void {
@@ -266,19 +301,59 @@ export class InlineButtonManager {
     }
   }
 
+  private isStoryContext(): boolean {
+    const ctx = this.getPageContext();
+    const pathname =
+      typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '';
+    return ctx.tabType === 'stories' || pathname.startsWith('/stories');
+  }
+
+  private getCarouselIdleLabel(lang: LanguageCode, count?: number): string {
+    if (count && count > 1) {
+      return t(lang, 'inlineDownloadAllSlides', { count });
+    }
+    return lang === 'vi' ? 'Cả bài' : 'All';
+  }
+
+  private getIdleLabelForButton(
+    btn: HTMLButtonElement,
+    lang: LanguageCode,
+  ): string {
+    if (btn.getAttribute(CAROUSEL_ATTR) === '1') {
+      const parsed = Number(btn.dataset.carouselCount || '0');
+      return this.getCarouselIdleLabel(
+        lang,
+        Number.isFinite(parsed) && parsed > 1 ? parsed : undefined,
+      );
+    }
+    return t(lang, 'inlineDownload');
+  }
+
   private attachPhotoViewerButtons(): void {
     const ctx = this.getPageContext();
     const pathname =
       typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '';
+    const isStoryRoute = this.isStoryContext();
 
     if (ctx.platform === 'instagram') {
       const igImgs = document.querySelectorAll<HTMLImageElement>(
-        'article img[src*="cdninstagram.com"], article img[src*="fbcdn.net"], div[role="dialog"] img[src*="cdninstagram.com"], div[role="dialog"] img[src*="fbcdn.net"], main img[src*="cdninstagram.com"], main img[src*="fbcdn.net"]',
+        isStoryRoute
+          ? 'img[src*="cdninstagram.com"], img[src*="fbcdn.net"]'
+          : 'article img[src*="cdninstagram.com"], article img[src*="fbcdn.net"], div[role="dialog"] img[src*="cdninstagram.com"], div[role="dialog"] img[src*="fbcdn.net"], main img[src*="cdninstagram.com"], main img[src*="fbcdn.net"]',
       );
       const isSinglePostRoute =
-        pathname.startsWith('/p/') || pathname.startsWith('/reel');
+        pathname.startsWith('/p/') || pathname.startsWith('/reel') || isStoryRoute;
       for (const img of igImgs) {
-        // Avoid cluttering profile grid tiles unless inside <article>, lightbox <dialog>, or single post view
+        if (isStoryRoute) {
+          if (img.closest('header, nav, [role="navigation"], [aria-hidden="true"]')) {
+            continue;
+          }
+          const rect = img.getBoundingClientRect?.();
+          if (rect && rect.width > 0 && rect.width < 180) {
+            continue;
+          }
+        }
+        // Avoid cluttering profile grid tiles unless inside <article>, lightbox <dialog>, or single post / story view
         const inArticleOrDialog = Boolean(
           img.closest('article, div[role="dialog"]'),
         );
@@ -310,6 +385,24 @@ export class InlineButtonManager {
         this.tryAttachPhotoButton(img);
       }
     }
+
+    // Facebook Stories viewer (/stories/...)
+    if (isStoryRoute) {
+      const storyImgs = document.querySelectorAll<HTMLImageElement>(
+        'div[role="main"] img[src*="fbcdn.net"], [data-pagelet*="Stories" i] img[src*="fbcdn.net"], section img[src*="fbcdn.net"], img[src*="fbcdn.net"]',
+      );
+      for (const img of storyImgs) {
+        if (img.closest('header, nav, [role="navigation"], [aria-hidden="true"]')) {
+          continue;
+        }
+        if (img.parentElement?.querySelector('video')) continue;
+        const rect = img.getBoundingClientRect?.();
+        if (rect && rect.width > 0 && rect.width < 180) {
+          continue;
+        }
+        this.tryAttachPhotoButton(img);
+      }
+    }
   }
 
   private tryAttachPhotoButton(img: HTMLImageElement): void {
@@ -318,7 +411,7 @@ export class InlineButtonManager {
     if (!container) return;
     if (
       container.getAttribute(ATTACHED_ATTR) === '1' ||
-      container.querySelector(`:scope > .${BUTTON_CLASS}`)
+      container.querySelector(`:scope > .${BUTTON_CLASS}:not([${CAROUSEL_ATTR}="1"])`)
     ) {
       return;
     }
@@ -381,11 +474,12 @@ export class InlineButtonManager {
   ): void {
     if (
       container.getAttribute(ATTACHED_ATTR) === '1' ||
-      container.querySelector(`:scope > .${BUTTON_CLASS}`)
+      container.querySelector(`:scope > .${BUTTON_CLASS}:not([${CAROUSEL_ATTR}="1"])`)
     ) {
       return;
     }
     if (container.closest(`.${BUTTON_CLASS}`)) return;
+    if (this.isStoryContext() && container.closest('[aria-hidden="true"]')) return;
 
     this.prepareContainerPosition(container);
     container.setAttribute(ATTACHED_ATTR, '1');
@@ -417,6 +511,208 @@ export class InlineButtonManager {
     container.appendChild(btn);
   }
 
+  private attachCarouselButtons(): void {
+    const ctx = this.getPageContext();
+    if (ctx.platform !== 'instagram') return;
+
+    const pathname =
+      typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '';
+    const postContainers = new Set<HTMLElement>(
+      document.querySelectorAll<HTMLElement>('article, div[role="dialog"]'),
+    );
+    if (pathname.startsWith('/p/')) {
+      const mainEl = document.querySelector<HTMLElement>('main');
+      if (mainEl && !mainEl.querySelector('article, div[role="dialog"]')) {
+        postContainers.add(mainEl);
+      }
+    }
+
+    for (const postEl of postContainers) {
+      const linkEl = postEl.querySelector<HTMLAnchorElement>(
+        'a[href*="/p/"], a[href*="/reel/"]',
+      );
+      const allowPageHref =
+        postEl.matches('div[role="dialog"], main') || pathname.startsWith('/p/');
+      const shortcode =
+        extractIgShortcodeFromUrl(linkEl?.href) ||
+        (allowPageHref
+          ? extractIgShortcodeFromUrl(
+              typeof window !== 'undefined' ? window.location.href : null,
+            )
+          : null);
+
+      const cachedSlides =
+        shortcode && this.lookupCarouselSlides
+          ? this.lookupCarouselSlides(shortcode)
+          : [];
+
+      const existingBtn = postEl.querySelector<HTMLButtonElement>(
+        `[${CAROUSEL_ATTR}="1"]`,
+      );
+      if (existingBtn) {
+        if (cachedSlides.length > 1) {
+          existingBtn.dataset.carouselCount = String(cachedSlides.length);
+          if (!existingBtn.dataset.state || existingBtn.dataset.state === 'idle') {
+            const labelText = this.getCarouselIdleLabel(
+              this.getLanguage(),
+              cachedSlides.length,
+            );
+            const labelEl = existingBtn.querySelector('.fb-bd-label');
+            if (labelEl) labelEl.textContent = labelText;
+            existingBtn.title = labelText;
+            existingBtn.setAttribute('aria-label', labelText);
+          }
+        }
+        continue;
+      }
+
+      if (postEl.getAttribute(CAROUSEL_ATTACHED_ATTR) === '1') {
+        continue;
+      }
+
+      const hasCarouselNav = Boolean(
+        postEl.querySelector(
+          'button[aria-label*="Next" i], button[aria-label*="Tiếp" i], button[aria-label*="Back" i], button[aria-label*="Quay lại" i]',
+        ),
+      );
+      const carouselTrackUl = Array.from(postEl.querySelectorAll('ul')).find(
+        (ul) => ul.querySelectorAll(':scope > li img, :scope > li video').length > 1,
+      );
+      const isCarousel =
+        cachedSlides.length > 1 || hasCarouselNav || Boolean(carouselTrackUl);
+      if (!isCarousel) continue;
+
+      const mediaHost = this.findCarouselHost(postEl, carouselTrackUl);
+      if (!mediaHost) continue;
+
+      this.prepareContainerPosition(mediaHost);
+      postEl.setAttribute(CAROUSEL_ATTACHED_ATTR, '1');
+
+      const knownCount =
+        cachedSlides.length > 1 ? cachedSlides.length : undefined;
+
+      const btn = this.createButton(
+        'carousel',
+        async () => {
+          let slides =
+            shortcode && this.lookupCarouselSlides
+              ? this.lookupCarouselSlides(shortcode)
+              : [];
+
+          if (
+            slides.length <= 1 &&
+            shortcode &&
+            this.resolveInstagramShortcodeAll
+          ) {
+            const resolved = await this.resolveInstagramShortcodeAll(shortcode);
+            if (resolved.length > 0) {
+              slides = resolved;
+            }
+          }
+
+          if (slides.length === 0) {
+            slides = this.collectDomCarouselFallbackSlides(postEl, shortcode);
+          }
+
+          if (slides.length === 0) return false;
+
+          if (slides.length > 1) {
+            btn.dataset.carouselCount = String(slides.length);
+          }
+
+          const currentCtx = this.getPageContext();
+          if (this.sendEnqueueDownloads) {
+            const resp = await this.sendEnqueueDownloads(slides, currentCtx);
+            return Boolean(resp?.ok);
+          }
+
+          let anyOk = false;
+          for (const slide of slides) {
+            const resp = await this.sendDownloadSingle(slide, currentCtx);
+            if (resp?.ok) anyOk = true;
+          }
+          return anyOk;
+        },
+        {
+          isCarousel: true,
+          carouselCount: knownCount,
+          shortcode,
+        },
+      );
+
+      mediaHost.appendChild(btn);
+    }
+  }
+
+  private findCarouselHost(
+    postEl: HTMLElement,
+    carouselTrackUl?: Element,
+  ): HTMLElement | null {
+    const attached = postEl.querySelector<HTMLElement>(`[${ATTACHED_ATTR}="1"]`);
+    if (attached) return attached;
+    if (carouselTrackUl?.parentElement) return carouselTrackUl.parentElement;
+
+    const imgs = postEl.querySelectorAll<HTMLImageElement>(
+      'img[src*="cdninstagram.com"], img[src*="fbcdn.net"]',
+    );
+    for (const img of imgs) {
+      if (!isLikelyAvatarOrIcon(img) && img.parentElement) {
+        return img.parentElement;
+      }
+    }
+
+    const video = postEl.querySelector<HTMLVideoElement>('video');
+    if (video) {
+      return this.findVideoContainer(video);
+    }
+
+    return postEl;
+  }
+
+  private collectDomCarouselFallbackSlides(
+    postEl: HTMLElement,
+    shortcode: string | null,
+  ): MediaItem[] {
+    const slides: MediaItem[] = [];
+    const seen = new Set<string>();
+
+    const imgs = postEl.querySelectorAll<HTMLImageElement>(
+      'img[src*="cdninstagram.com"], img[src*="fbcdn.net"]',
+    );
+    for (const img of imgs) {
+      if (isLikelyAvatarOrIcon(img)) continue;
+      if (img.parentElement?.querySelector('video')) continue;
+      const item = this.resolvePhotoItem(img);
+      if (!item) continue;
+      const key = `${item.type}:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      slides.push({
+        ...item,
+        shortcode: item.shortcode || shortcode || undefined,
+        slideIndex: item.slideIndex ?? slides.length + 1,
+      });
+    }
+
+    const videos = postEl.querySelectorAll<HTMLVideoElement>('video');
+    for (const video of videos) {
+      const container = this.findVideoContainer(video);
+      if (!container) continue;
+      const item = this.resolveVideoItem(container, video);
+      if (!item) continue;
+      const key = `${item.type}:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      slides.push({
+        ...item,
+        shortcode: item.shortcode || shortcode || undefined,
+        slideIndex: item.slideIndex ?? slides.length + 1,
+      });
+    }
+
+    return slides;
+  }
+
   private prepareContainerPosition(container: HTMLElement): void {
     if (typeof window === 'undefined' || !window.getComputedStyle) return;
     const pos = window.getComputedStyle(container).position;
@@ -430,6 +726,7 @@ export class InlineButtonManager {
     if (!src) return null;
 
     const ctx = this.getPageContext();
+    const isStory = this.isStoryContext();
     const closestLink = img.closest<HTMLAnchorElement>('a[href]');
 
     if (ctx.platform === 'instagram') {
@@ -450,7 +747,7 @@ export class InlineButtonManager {
         type: 'photo',
       });
       if (matched) {
-        return matched;
+        return isStory && !matched.isStory ? { ...matched, isStory: true } : matched;
       }
 
       const id = hashFallbackId(src);
@@ -465,6 +762,7 @@ export class InlineButtonManager {
         width: img.naturalWidth || undefined,
         height: img.naturalHeight || undefined,
         shortcode: shortcode || undefined,
+        ...(isStory ? { isStory: true } : {}),
         permalink: shortcode
           ? `https://www.instagram.com/p/${encodeURIComponent(shortcode)}/`
           : ctx.url,
@@ -485,7 +783,7 @@ export class InlineButtonManager {
       type: 'photo',
     });
     if (matched) {
-      return matched;
+      return isStory && !matched.isStory ? { ...matched, isStory: true } : matched;
     }
 
     const id = fbid || hashFallbackId(src);
@@ -499,6 +797,7 @@ export class InlineButtonManager {
       hdUrl: src,
       width: img.naturalWidth || undefined,
       height: img.naturalHeight || undefined,
+      ...(isStory ? { isStory: true } : {}),
       permalink: fbid
         ? `https://www.facebook.com/photo/?fbid=${encodeURIComponent(fbid)}`
         : ctx.url,
@@ -512,6 +811,7 @@ export class InlineButtonManager {
     video: HTMLVideoElement | null,
   ): MediaItem | null {
     const ctx = this.getPageContext();
+    const isStory = this.isStoryContext();
     const href = typeof window !== 'undefined' ? window.location.href : '';
     const linkEl =
       container.querySelector<HTMLAnchorElement>(
@@ -552,7 +852,7 @@ export class InlineButtonManager {
     });
 
     if (matched) {
-      return matched;
+      return isStory && !matched.isStory ? { ...matched, isStory: true } : matched;
     }
 
     if (directHttpSrc) {
@@ -567,6 +867,7 @@ export class InlineButtonManager {
         hdUrl: directHttpSrc,
         thumbnailUrl: poster,
         shortcode: shortcode || undefined,
+        ...(isStory ? { isStory: true } : {}),
         permalink: linkEl?.href || href,
         discoveredAt: Date.now(),
         source: 'dom',
@@ -577,8 +878,9 @@ export class InlineButtonManager {
   }
 
   private createButton(
-    variant: 'photo' | 'video',
+    variant: 'photo' | 'video' | 'carousel',
     onTrigger: () => Promise<boolean>,
+    options?: CreateButtonOptions,
   ): HTMLButtonElement {
     const lang = this.getLanguage();
     const btn = document.createElement('button');
@@ -586,9 +888,20 @@ export class InlineButtonManager {
     btn.className = BUTTON_CLASS;
     btn.dataset.variant = variant;
     btn.dataset.state = 'idle';
-    btn.title = t(lang, 'inlineDownload');
-    btn.setAttribute('aria-label', t(lang, 'inlineDownload'));
-    btn.innerHTML = `${getDownloadSvg()}<span class="fb-bd-label">${t(lang, 'inlineDownload')}</span>`;
+    if (options?.isCarousel) {
+      btn.setAttribute(CAROUSEL_ATTR, '1');
+      if (options.carouselCount && options.carouselCount > 1) {
+        btn.dataset.carouselCount = String(options.carouselCount);
+      }
+      if (options.shortcode) {
+        btn.dataset.shortcode = options.shortcode;
+      }
+    }
+
+    const idleLabel = this.getIdleLabelForButton(btn, lang);
+    btn.title = idleLabel;
+    btn.setAttribute('aria-label', idleLabel);
+    btn.innerHTML = `${getDownloadSvg()}<span class="fb-bd-label">${idleLabel}</span>`;
 
     let busy = false;
     let resetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -635,8 +948,11 @@ export class InlineButtonManager {
       resetTimer = setTimeout(() => {
         resetTimer = null;
         const resetLang = this.getLanguage();
+        const resetLabel = this.getIdleLabelForButton(btn, resetLang);
         btn.dataset.state = 'idle';
-        btn.innerHTML = `${getDownloadSvg()}<span class="fb-bd-label">${t(resetLang, 'inlineDownload')}</span>`;
+        btn.title = resetLabel;
+        btn.setAttribute('aria-label', resetLabel);
+        btn.innerHTML = `${getDownloadSvg()}<span class="fb-bd-label">${resetLabel}</span>`;
       }, 2500);
     });
 
@@ -644,20 +960,14 @@ export class InlineButtonManager {
   }
 }
 
-export function sendDownloadSingleMessage(
-  item: MediaItem,
-  pageContext: PageContext,
+function sendRuntimeAction(
+  msg: RuntimeMessage,
 ): Promise<RuntimeResponse | undefined> {
   return new Promise((resolve) => {
     if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
       resolve(undefined);
       return;
     }
-    const msg: RuntimeMessage = {
-      type: 'DOWNLOAD_SINGLE',
-      item,
-      pageContext,
-    };
     chrome.runtime.sendMessage(msg, (response?: RuntimeResponse) => {
       if (chrome.runtime.lastError) {
         resolve({ ok: false, error: chrome.runtime.lastError.message });
@@ -665,5 +975,27 @@ export function sendDownloadSingleMessage(
       }
       resolve(response);
     });
+  });
+}
+
+export function sendDownloadSingleMessage(
+  item: MediaItem,
+  pageContext: PageContext,
+): Promise<RuntimeResponse | undefined> {
+  return sendRuntimeAction({
+    type: 'DOWNLOAD_SINGLE',
+    item,
+    pageContext,
+  });
+}
+
+export function sendEnqueueDownloadsMessage(
+  items: MediaItem[],
+  pageContext: PageContext,
+): Promise<RuntimeResponse | undefined> {
+  return sendRuntimeAction({
+    type: 'ENQUEUE_DOWNLOADS',
+    items,
+    pageContext,
   });
 }

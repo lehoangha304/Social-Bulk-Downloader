@@ -8,6 +8,7 @@ import {
   formatDate,
   formatDownloadFilename,
   mergeMediaItems,
+  parseBatchUrlsInput,
   sanitizePathSegment,
 } from './utils';
 import type { MediaItem } from './types';
@@ -142,5 +143,115 @@ describe('shared utils', () => {
     const singleReel = detectPageContext('https://www.instagram.com/reel/C8abc123XYZ/');
     expect(singleReel.pageKey).toBe('ig_reel_C8abc123XYZ');
     expect(singleReel.tabType).toBe('reels');
+  });
+
+  it('detects Facebook albums and stories contexts accurately', () => {
+    const fbPhotosAlbums = detectFacebookPageContext(
+      'https://www.facebook.com/natgeo/photos_albums',
+      'National Geographic | Facebook',
+    );
+    expect(fbPhotosAlbums.pageKey).toBe('natgeo');
+    expect(fbPhotosAlbums.tabType).toBe('albums');
+
+    const fbAlbums = detectFacebookPageContext(
+      'https://www.facebook.com/groups/typescriptdevs/albums',
+    );
+    expect(fbAlbums.pageKey).toBe('group_typescriptdevs');
+    expect(fbAlbums.tabType).toBe('albums');
+
+    const fbMediaSet = detectFacebookPageContext(
+      'https://www.facebook.com/media/set/?set=a.1015987654321&type=3',
+    );
+    expect(fbMediaSet.pageKey).toBe('a.1015987654321');
+    expect(fbMediaSet.tabType).toBe('albums');
+
+    const fbPageMediaSet = detectFacebookPageContext(
+      'https://www.facebook.com/natgeo/media/set/?set=a.555666',
+    );
+    expect(fbPageMediaSet.pageKey).toBe('natgeo');
+    expect(fbPageMediaSet.tabType).toBe('albums');
+
+    const fbProfileAlbums = detectFacebookPageContext(
+      'https://www.facebook.com/profile.php?id=100064829102&sk=photos_albums',
+    );
+    expect(fbProfileAlbums.pageKey).toBe('profile_100064829102');
+    expect(fbProfileAlbums.tabType).toBe('albums');
+
+    const fbStories = detectFacebookPageContext(
+      'https://www.facebook.com/stories/100064829102/UzpfSVNDOjE/',
+    );
+    expect(fbStories.pageKey).toBe('stories_100064829102');
+    expect(fbStories.tabType).toBe('stories');
+  });
+
+  it('detects Instagram stories and highlights contexts while preserving keys', () => {
+    const userStory = detectInstagramPageContext(
+      'https://www.instagram.com/stories/natgeo/3344556677/',
+    );
+    expect(userStory.platform).toBe('instagram');
+    expect(userStory.pageKey).toBe('ig_natgeo');
+    expect(userStory.pageName).toBe('@natgeo');
+    expect(userStory.tabType).toBe('stories');
+
+    const highlightStory = detectPageContext(
+      'https://www.instagram.com/stories/highlights/17891234567890/',
+    );
+    expect(highlightStory.platform).toBe('instagram');
+    expect(highlightStory.pageKey).toBe('ig_highlights_17891234567890');
+    expect(highlightStory.tabType).toBe('stories');
+  });
+
+  it('preserves albumName and isStory when merging media items', () => {
+    const first: MediaItem = {
+      id: 'story_1',
+      platform: 'instagram',
+      type: 'photo',
+      pageKey: 'ig_natgeo',
+      url: 'https://cdninstagram.com/story_low.jpg',
+      isStory: true,
+      discoveredAt: 1000,
+      source: 'dom',
+    };
+
+    const second: MediaItem = {
+      id: 'story_1',
+      platform: 'instagram',
+      type: 'photo',
+      pageKey: 'ig_natgeo',
+      url: 'https://cdninstagram.com/story_hd.jpg',
+      hdUrl: 'https://cdninstagram.com/story_hd.jpg',
+      albumName: 'Trip 2026',
+      discoveredAt: 2000,
+      source: 'network',
+    };
+
+    const { items } = mergeMediaItems([first], [second]);
+    expect(items).toHaveLength(1);
+    expect(items[0].albumName).toBe('Trip 2026');
+    expect(items[0].isStory).toBe(true);
+    expect(items[0].source).toBe('hybrid');
+  });
+
+  it('extracts, validates, and deduplicates supported batch URLs from multi-line text', () => {
+    const raw = `
+      # Pages to archive
+      https://www.facebook.com/natgeo/photos
+      https://www.facebook.com/natgeo/photos/
+      https://fb.com/watch
+      Visit (https://www.instagram.com/nasa/reels/), and https://instagr.am/p/C8abc123/
+      https://WWW.INSTAGRAM.COM/nasa/reels/
+      https://google.com/search?q=facebook.com
+      https://facebook.com.evil.com/fake
+      ftp://facebook.com/bad-scheme
+      not a url at all
+    `;
+
+    expect(parseBatchUrlsInput(raw)).toEqual([
+      'https://www.facebook.com/natgeo/photos',
+      'https://fb.com/watch',
+      'https://www.instagram.com/nasa/reels/',
+      'https://instagr.am/p/C8abc123/',
+    ]);
+    expect(parseBatchUrlsInput('   \n  ')).toEqual([]);
   });
 });

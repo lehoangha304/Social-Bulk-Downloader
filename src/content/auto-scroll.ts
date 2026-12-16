@@ -44,7 +44,7 @@ export function parseDateFilterBound(
 
 /**
  * Filters captured MediaItems by media type, downloaded status, minimum dimensions,
- * date range (`dateFrom`/`dateTo`), and optional `maxItems` limit.
+ * minimum duration (for videos/reels), date range (`dateFrom`/`dateTo`), and optional `maxItems` limit.
  */
 export function filterMediaItems(
   items: MediaItem[],
@@ -58,6 +58,10 @@ export function filterMediaItems(
   const minWidth = filter.minWidth && filter.minWidth > 0 ? filter.minWidth : 0;
   const minHeight =
     filter.minHeight && filter.minHeight > 0 ? filter.minHeight : 0;
+  const minDurationSec =
+    filter.minDurationSec && filter.minDurationSec > 0
+      ? filter.minDurationSec
+      : 0;
 
   const result: MediaItem[] = [];
 
@@ -78,6 +82,15 @@ export function filterMediaItems(
     }
 
     if (minHeight > 0 && item.height !== undefined && item.height < minHeight) {
+      continue;
+    }
+
+    if (
+      minDurationSec > 0 &&
+      (item.type === 'video' || item.type === 'reel') &&
+      item.durationSec !== undefined &&
+      item.durationSec < minDurationSec
+    ) {
       continue;
     }
 

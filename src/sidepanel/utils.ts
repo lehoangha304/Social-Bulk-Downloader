@@ -1,6 +1,7 @@
-import type { PageContext, RuntimeMessage, RuntimeResponse } from '@shared/types';
+import type { PageContext, Platform, RuntimeMessage, RuntimeResponse } from '@shared/types';
 
 export const THEME_STORAGE_KEY = 'fb_bd_theme';
+export const BATCH_TIP_STORAGE_KEY = 'fb_bd_batch_tip_seen';
 export type ThemeMode = 'light' | 'dark';
 
 export async function sendRuntimeMessage<T = unknown>(
@@ -199,4 +200,29 @@ export function buildInstagramTabUrl(
     return `${origin}/${username}/`;
   }
   return `${origin}/${username}/${target}/`;
+}
+
+export function inferPlatformFromUrl(url: string): Platform {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (
+      host === 'instagram.com' ||
+      host.endsWith('.instagram.com') ||
+      host === 'instagr.am' ||
+      host.endsWith('.instagr.am')
+    ) {
+      return 'instagram';
+    }
+  } catch {
+    // Fallback to facebook
+  }
+  return 'facebook';
+}
+
+export function truncateUrl(url: string, maxLength = 44): string {
+  const cleaned = url.replace(/^https?:\/\/(www\.)?/i, '');
+  if (cleaned.length <= maxLength) {
+    return cleaned;
+  }
+  return `${cleaned.slice(0, maxLength - 1)}…`;
 }

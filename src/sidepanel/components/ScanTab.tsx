@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUpDown,
   Check,
   CheckSquare,
   ChevronDown,
@@ -59,6 +60,26 @@ interface ScanTabProps {
 }
 
 type ViewTypeFilter = 'all' | MediaType;
+type SortOption = 'newest' | 'discovered' | 'highest_res' | 'longest_duration';
+
+const MIN_RESOLUTION_OPTIONS: Array<{
+  value: number | undefined;
+  labelKey: 'filterAny' | 'minRes720' | 'minRes1080';
+}> = [
+  { value: undefined, labelKey: 'filterAny' },
+  { value: 720, labelKey: 'minRes720' },
+  { value: 1080, labelKey: 'minRes1080' },
+];
+
+const MIN_DURATION_OPTIONS: Array<{
+  value: number | undefined;
+  labelKey: 'filterAny' | 'minDur5s' | 'minDur15s' | 'minDur30s';
+}> = [
+  { value: undefined, labelKey: 'filterAny' },
+  { value: 5, labelKey: 'minDur5s' },
+  { value: 15, labelKey: 'minDur15s' },
+  { value: 30, labelKey: 'minDur30s' },
+];
 
 const MAX_ITEMS_OPTIONS: Array<{ value: number | undefined; labelKey?: 'maxItemsUnlimited'; labelText?: string }> = [
   { value: 50, labelText: '50' },
@@ -102,6 +123,7 @@ export const ScanTab: React.FC<ScanTabProps> = ({
   const [viewType, setViewType] = useState<ViewTypeFilter>('all');
   const [hideDownloaded, setHideDownloaded] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<SortOption>('newest');
 
   const downloadedSet = useMemo(() => new Set(downloadedIds), [downloadedIds]);
 
@@ -124,9 +146,31 @@ export const ScanTab: React.FC<ScanTabProps> = ({
 
   const filteredItems = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return items.filter((item) => {
+    const matched = items.filter((item) => {
       if (viewType !== 'all' && item.type !== viewType) return false;
       if (hideDownloaded && isDownloadedItem(item)) return false;
+      if (
+        scanFilter.minWidth !== undefined &&
+        item.width !== undefined &&
+        item.width < scanFilter.minWidth
+      ) {
+        return false;
+      }
+      if (
+        scanFilter.minHeight !== undefined &&
+        item.height !== undefined &&
+        item.height < scanFilter.minHeight
+      ) {
+        return false;
+      }
+      if (
+        scanFilter.minDurationSec !== undefined &&
+        (item.type === 'video' || item.type === 'reel') &&
+        item.durationSec !== undefined &&
+        item.durationSec < scanFilter.minDurationSec
+      ) {
+        return false;
+      }
       if (query) {
         const matchesId = item.id.toLowerCase().includes(query);
         const matchesCaption = item.caption?.toLowerCase().includes(query) ?? false;
@@ -135,7 +179,34 @@ export const ScanTab: React.FC<ScanTabProps> = ({
       }
       return true;
     });
-  }, [items, viewType, hideDownloaded, searchQuery, downloadedSet]);
+
+    if (sortBy === 'discovered') {
+      return [...matched].sort((a, b) => a.discoveredAt - b.discoveredAt);
+    }
+    if (sortBy === 'highest_res') {
+      return [...matched].sort((a, b) => {
+        const areaDiff = (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0);
+        if (areaDiff !== 0) return areaDiff;
+        return Math.max(b.width ?? 0, b.height ?? 0) - Math.max(a.width ?? 0, a.height ?? 0);
+      });
+    }
+    if (sortBy === 'longest_duration') {
+      return [...matched].sort((a, b) => (b.durationSec ?? -1) - (a.durationSec ?? -1));
+    }
+    return [...matched].sort(
+      (a, b) => (b.createdAt ?? b.discoveredAt) - (a.createdAt ?? a.discoveredAt),
+    );
+  }, [
+    items,
+    viewType,
+    hideDownloaded,
+    searchQuery,
+    downloadedSet,
+    scanFilter.minWidth,
+    scanFilter.minHeight,
+    scanFilter.minDurationSec,
+    sortBy,
+  ]);
 
   const selectedItems = useMemo(
     () => items.filter((item) => selectedIds.has(item.id)),
@@ -334,6 +405,71 @@ export const ScanTab: React.FC<ScanTabProps> = ({
                 </div>
               </div>
 
+              {/* Min Resolution */}
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  {uiText(language, 'minResolutionLabel')}
+                </label>
+                <div className="grid grid-cols-3 gap-1">
+                  {MIN_RESOLUTION_OPTIONS.map((opt) => {
+                    const active =
+                      (scanFilter.minWidth ?? undefined) === opt.value &&
+                      (scanFilter.minHeight ?? undefined) === opt.value;
+                    return (
+                      <button
+                        key={opt.labelKey}
+                        type="button"
+                        onClick={() =>
+                          onChangeScanFilter({
+                            ...scanFilter,
+                            minWidth: opt.value,
+                            minHeight: opt.value,
+                          })
+                        }
+                        className={`rounded-md px-1.5 py-1 text-[11px] font-medium transition ${
+                          active
+                            ? 'bg-blue-600 text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {uiText(language, opt.labelKey)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Min Duration */}
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  {uiText(language, 'minDurationPresetLabel')}
+                </label>
+                <div className="grid grid-cols-4 gap-1">
+                  {MIN_DURATION_OPTIONS.map((opt) => {
+                    const active = (scanFilter.minDurationSec ?? undefined) === opt.value;
+                    return (
+                      <button
+                        key={opt.labelKey}
+                        type="button"
+                        onClick={() =>
+                          onChangeScanFilter({
+                            ...scanFilter,
+                            minDurationSec: opt.value,
+                          })
+                        }
+                        className={`rounded-md px-1.5 py-1 text-[11px] font-medium transition ${
+                          active
+                            ? 'bg-blue-600 text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {uiText(language, opt.labelKey)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Skip downloaded toggle */}
               <label className="flex cursor-pointer items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 dark:bg-slate-800/70">
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
@@ -477,40 +613,60 @@ export const ScanTab: React.FC<ScanTabProps> = ({
             ))}
           </div>
 
-          {/* Search & Hide downloaded */}
+          {/* Search, Sort & Hide downloaded */}
           {items.length > 0 && (
-            <div className="flex items-center gap-1.5">
-              <div className="relative min-w-0 flex-1">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={t(language, 'searchPlaceholder')}
-                  className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-7 pl-7 text-xs text-slate-800 outline-none focus:border-blue-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <div className="relative min-w-0 flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t(language, 'searchPlaceholder')}
+                    className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-7 pl-7 text-xs text-slate-800 outline-none focus:border-blue-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setHideDownloaded((prev) => !prev)}
+                  className={`shrink-0 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
+                    hideDownloaded
+                      ? 'border-blue-500 bg-blue-50 text-blue-700 dark:border-blue-500/60 dark:bg-blue-950/50 dark:text-blue-300'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {t(language, 'hideDownloaded')}
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setHideDownloaded((prev) => !prev)}
-                className={`shrink-0 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
-                  hideDownloaded
-                    ? 'border-blue-500 bg-blue-50 text-blue-700 dark:border-blue-500/60 dark:bg-blue-950/50 dark:text-blue-300'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
-              >
-                {t(language, 'hideDownloaded')}
-              </button>
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <ArrowUpDown className="h-3 w-3" />
+                  <span>{uiText(language, 'sortLabel')}</span>
+                </label>
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortOption)}
+                  aria-label={uiText(language, 'sortLabel')}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 outline-none focus:border-blue-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <option value="newest">{uiText(language, 'sortNewest')}</option>
+                  <option value="discovered">{uiText(language, 'sortDiscovered')}</option>
+                  <option value="highest_res">{uiText(language, 'sortHighestRes')}</option>
+                  <option value="longest_duration">{uiText(language, 'sortLongestDuration')}</option>
+                </select>
+              </div>
             </div>
           )}
 
@@ -574,6 +730,12 @@ export const ScanTab: React.FC<ScanTabProps> = ({
                   setViewType('all');
                   setHideDownloaded(false);
                   setSearchQuery('');
+                  onChangeScanFilter({
+                    ...scanFilter,
+                    minWidth: undefined,
+                    minHeight: undefined,
+                    minDurationSec: undefined,
+                  });
                 }}
                 className="mt-2 inline-flex items-center gap-1 rounded-md bg-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
               >

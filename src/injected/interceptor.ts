@@ -1,6 +1,8 @@
 import {
   WINDOW_BRIDGE_CHANNEL,
+  type GuardReason,
   type MediaItem,
+  type Platform,
   type WindowBridgeMessage,
 } from '@shared/types';
 import { mergeMediaItems } from '@shared/utils';
@@ -15,18 +17,19 @@ import {
   parseInstagramHydrationScripts,
 } from './ig-parser';
 
-const INTERCEPTOR_VERSION = '1.0.0';
+const INTERCEPTOR_VERSION = '1.2.0';
 const GUARD_FLAG = '__FB_BULK_DOWNLOADER_INTERCEPTOR_ACTIVE__';
 const BATCH_FLUSH_DELAY_MS = 120;
 const MAX_BATCH_SIZE = 30;
 const MAX_SEEN_FINGERPRINTS = 4000;
+const GUARD_THROTTLE_MS = 10_000;
 
 interface XhrMeta {
   method: string;
   url: string;
 }
 
-function isTargetApiUrl(rawUrl: string | undefined | null): boolean {
+export function isTargetApiUrl(rawUrl: string | undefined | null): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
   try {
     const resolved = new URL(rawUrl, window.location.href);
@@ -35,6 +38,7 @@ function isTargetApiUrl(rawUrl: string | undefined | null): boolean {
       path.includes('/api/graphql') ||
       path.endsWith('/graphql') ||
       path.includes('/graphql/') ||
+      path.includes('/api/v1/feed/reels_media') ||
       path.startsWith('/api/v1/feed/') ||
       path.startsWith('/api/v1/clips/') ||
       path.startsWith('/api/v1/media/') ||
@@ -46,11 +50,56 @@ function isTargetApiUrl(rawUrl: string | undefined | null): boolean {
     return (
       lower.includes('/api/graphql') ||
       lower.includes('/graphql') ||
+      lower.includes('/api/v1/feed/reels_media') ||
       lower.includes('/api/v1/feed/') ||
       lower.includes('/api/v1/clips/') ||
       lower.includes('/api/v1/media/')
     );
   }
+}
+
+export function getPlatformFromHostname(hostname: string): Platform {
+  return isInstagramHostname(hostname) ? 'instagram' : 'facebook';
+}
+
+export function detectGuardReasonFromPathname(pathname: string): GuardReason | null {
+  if (!pathname) return null;
+  const lower = pathname.toLowerCase();
+  if (/\/checkpoint(?:\/|$)/i.test(lower)) {
+    return 'checkpoint';
+  }
+  if (/\/accounts\/login(?:\/|$)/i.test(lower) || /\/login\.php(?:$|\/)/i.test(lower)) {
+    return 'login_wall';
+  }
+  return null;
+}
+
+export function detectGuardReasonFromUrl(
+  rawUrl: string | undefined | null,
+  baseHref?: string,
+): GuardReason | null {
+  if (!rawUrl || typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  try {
+    const resolved = new URL(rawUrl, baseHref || window.location.href);
+    return detectGuardReasonFromPathname(resolved.pathname);
+  } catch {
+    return null;
+  }
+}
+
+export function detectGuardReason(
+  statusCode: number | undefined,
+  responseUrl: string | undefined | null,
+  locationPathname: string,
+  baseHref?: string,
+): GuardReason | null {
+  if (statusCode === 429) {
+    return 'rate_limit_429';
+  }
+  return (
+    detectGuardReasonFromUrl(responseUrl, baseHref) ??
+    detectGuardReasonFromPathname(locationPathname)
+  );
 }
 
 function extractByPlatform(payload: unknown, pageUrl: string, discoveredAt: number): MediaItem[] {
@@ -86,6 +135,8 @@ function buildItemFingerprint(item: MediaItem): string {
     item.dashVideoUrl || '',
     item.dashAudioUrl || '',
     item.needsMux ? '1' : '0',
+    item.albumName || '',
+    item.isStory ? '1' : '0',
   ].join('|');
 }
 
@@ -101,6 +152,54 @@ function buildItemFingerprint(item: MediaItem): string {
   let pendingPageUrl = window.location.href;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   const seenFingerprints = new Map<string, string>();
+  const lastGuardEmitByReason = new Map<GuardReason, number>();
+
+  function emitGuardIfNeeded(
+    reason: GuardReason | null,
+    url: string,
+    statusCode?: number,
+  ): void {
+    if (!reason) return;
+    const now = Date.now();
+    const lastEmit = lastGuardEmitByReason.get(reason) ?? 0;
+    if (now - lastEmit < GUARD_THROTTLE_MS) {
+      return;
+    }
+    lastGuardEmitByReason.set(reason, now);
+
+    postToBridge({
+      channel: WINDOW_BRIDGE_CHANNEL,
+      type: 'GUARD_TRIGGERED',
+      reason,
+      platform: getPlatformFromHostname(window.location.hostname),
+      ...(statusCode !== undefined ? { statusCode } : {}),
+      url,
+    });
+  }
+
+  function checkLocationGuard(): void {
+    const reason = detectGuardReasonFromPathname(window.location.pathname);
+    emitGuardIfNeeded(reason, window.location.href);
+  }
+
+  function checkResponseGuard(statusCode: number | undefined, responseUrl: string): void {
+    const reason = detectGuardReason(
+      statusCode,
+      responseUrl,
+      window.location.pathname,
+      window.location.href,
+    );
+    if (!reason) return;
+    const reportUrl =
+      reason === 'rate_limit_429' || detectGuardReasonFromUrl(responseUrl) !== null
+        ? responseUrl || window.location.href
+        : window.location.href;
+    emitGuardIfNeeded(
+      reason,
+      reportUrl,
+      statusCode && statusCode > 0 ? statusCode : undefined,
+    );
+  }
 
   function flushBatch(): void {
     if (flushTimer !== null) {
@@ -210,6 +309,8 @@ function buildItemFingerprint(item: MediaItem): string {
       title: document.title,
     });
 
+    checkLocationGuard();
+
     // Re-scan hydration scripts shortly after SPA route transitions
     setTimeout(() => scanHydration(false), 350);
     setTimeout(() => scanHydration(false), 1400);
@@ -237,6 +338,8 @@ function buildItemFingerprint(item: MediaItem): string {
         .then((response) => {
           try {
             const targetUrl = response.url || requestUrl;
+            checkResponseGuard(response.status, targetUrl);
+
             if (!isTargetApiUrl(targetUrl) && !isTargetApiUrl(requestUrl)) {
               return;
             }
@@ -293,34 +396,33 @@ function buildItemFingerprint(item: MediaItem): string {
       body?: Document | XMLHttpRequestBodyInit | null,
     ): void {
       const meta = xhrMetaMap.get(this);
-      const maybeTarget = !meta || isTargetApiUrl(meta.url);
 
-      if (maybeTarget) {
-        this.addEventListener('load', () => {
-          try {
-            const effectiveUrl = this.responseURL || meta?.url;
-            if (!isTargetApiUrl(effectiveUrl)) return;
+      this.addEventListener('load', () => {
+        try {
+          const effectiveUrl = this.responseURL || meta?.url;
+          checkResponseGuard(this.status, effectiveUrl || window.location.href);
 
-            const capturePageUrl = window.location.href;
-            if (this.responseType === '' || this.responseType === 'text') {
-              if (typeof this.responseText === 'string') {
-                processGraphQLText(this.responseText, capturePageUrl);
-              }
-            } else if (
-              this.responseType === 'json' &&
-              this.response &&
-              typeof this.response === 'object'
-            ) {
-              const items = extractByPlatform(this.response, capturePageUrl, Date.now());
-              if (items.length > 0) {
-                enqueueCapturedItems(items, capturePageUrl);
-              }
+          if (!isTargetApiUrl(effectiveUrl)) return;
+
+          const capturePageUrl = window.location.href;
+          if (this.responseType === '' || this.responseType === 'text') {
+            if (typeof this.responseText === 'string') {
+              processGraphQLText(this.responseText, capturePageUrl);
             }
-          } catch {
-            // Never disrupt host XHR callbacks
+          } else if (
+            this.responseType === 'json' &&
+            this.response &&
+            typeof this.response === 'object'
+          ) {
+            const items = extractByPlatform(this.response, capturePageUrl, Date.now());
+            if (items.length > 0) {
+              enqueueCapturedItems(items, capturePageUrl);
+            }
           }
-        });
-      }
+        } catch {
+          // Never disrupt host XHR callbacks
+        }
+      });
 
       originalSend.call(this, body ?? null);
     };
@@ -389,7 +491,8 @@ function buildItemFingerprint(item: MediaItem): string {
     }
   }
 
-  // 6. Announce readiness on the bridge
+  // 6. Check startup location for checkpoint/login wall and announce readiness
+  checkLocationGuard();
   postToBridge({
     channel: WINDOW_BRIDGE_CHANNEL,
     type: 'INTERCEPTOR_READY',

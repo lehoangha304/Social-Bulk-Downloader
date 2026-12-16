@@ -1,19 +1,24 @@
-# Social Bulk Downloader (v1.1.0)
+# Social Bulk Downloader (v1.2.0)
 
-Chrome Extension (Manifest V3) for bulk downloading Facebook & Instagram media with a Side Panel UI, network interception, and in-browser Offscreen HD MP4 muxing.
+Chrome Extension (Manifest V3) for bulk downloading Facebook & Instagram media with a Side Panel UI, network interception, Multi-URL batch automation, and in-browser Offscreen HD MP4 muxing.
 
-> **Tiếng Việt:** Tiện ích Chrome (Manifest V3) hỗ trợ quét và tải hàng loạt ảnh, carousel, video và reels từ Facebook & Instagram trực tiếp trên trình duyệt với giao diện Side Panel, ghép video/audio DASH HD sang MP4 bằng Offscreen Document, chế độ tốc độ an toàn và đồng bộ tăng dần (chỉ tải phần mới).
+> **Tiếng Việt:** Tiện ích Chrome (Manifest V3) hỗ trợ quét và tải hàng loạt ảnh, album, story, carousel, video và reels từ Facebook & Instagram trực tiếp trên trình duyệt với giao diện Side Panel, chế độ tải hàng loạt nhiều URL, ghép video/audio DASH HD sang MP4 bằng Offscreen Document, tự động tạm dừng khi gặp giới hạn/checkpoint và đồng bộ tăng dần.
 
 ---
 
 ## Features / Tính năng chính
 
 - **Facebook & Instagram Support / Hỗ trợ đa nền tảng**:
-  - **Facebook**: Photos, Videos, and Reels across profiles, pages, groups, and feeds.
-  - **Instagram**: Photos, Multi-item Carousels (sidecars), Videos, and Reels across profiles, posts, and feeds.
-- **Side Panel UI / Giao diện Side Panel**:
-  - Live page/profile context detection, media type & date-range filters, preview selection, queue monitoring, and bilingual UI (`en` / `vi`).
-  - Inline 1-click download buttons inside media viewers/lightboxes and reels.
+  - **Facebook**: Photos, Albums, Stories, Videos, and Reels across profiles, pages, groups, and feeds.
+  - **Instagram**: Photos, Multi-item Carousels (including 1-click **Download All Slides**), Stories, Videos, and Reels across profiles, posts, and feeds.
+- **Side Panel & Multi-URL Batch / Giao diện Side Panel & Tải nhiều URL**:
+  - Live page/profile context detection, media type, date-range, resolution (`minWidth` / `minHeight`), and duration (`minDurationSec`) filters, preview selection, queue monitoring, and bilingual UI (`en` / `vi`).
+  - **Multi-URL Batch Tab**: Queue multiple Facebook/Instagram profile, album, or post URLs and process them sequentially in background tabs with shared filters.
+  - Inline 1-click download buttons inside media viewers/lightboxes, carousels (all slides), and reels.
+- **Resilience & Queue Persistence / Bảo vệ tài khoản & Lưu hàng đợi**:
+  - **Auto-Pause Guard**: Automatically pauses active scans, downloads, and batch jobs when HTTP `429`, Checkpoint, Challenge, or Login Wall responses are detected, displaying a dismissible alert in the Side Panel.
+  - **Auto-Refresh Expired CDN Links**: Automatically re-hydrates expired CDN media URLs on `403` / `410` errors before retrying.
+  - **Persistent Queue Snapshot**: Persists pending/failed queue tasks and pause state in `chrome.storage.local` so interrupted downloads resume across service worker restarts.
 - **Offscreen DASH MP4 Muxer / Ghép MP4 HD trực tiếp**:
   - Pure-JS DASH video + audio stream muxing (`mp4box` + `mp4-muxer`) inside a Chrome MV3 Offscreen Document when HD streams are split into separate tracks.
 - **Safe Speed Presets / Tốc độ tải an toàn**:

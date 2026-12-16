@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  ExtensionSettings,
-  MediaItem,
-  PageContext,
-  ScanFilter,
-  ScanStatus,
+import {
+  WINDOW_BRIDGE_CHANNEL,
+  type ExtensionSettings,
+  type MediaItem,
+  type PageContext,
+  type RuntimeMessage,
+  type ScanFilter,
+  type ScanStatus,
 } from '@shared/types';
 import { createDefaultSettings } from '@shared/utils';
 import {
@@ -12,6 +14,7 @@ import {
   filterMediaItems,
   parseDateFilterBound,
 } from './auto-scroll';
+import { ContentController } from './content';
 import {
   extractPhotoIdFromUrl,
   extractVideoIdFromUrl,
@@ -121,6 +124,66 @@ describe('filterMediaItems', () => {
     const end = parseDateFilterBound('2026-06-15', true);
     expect(start).toBe(new Date(2026, 5, 15, 0, 0, 0, 0).getTime());
     expect(end).toBe(new Date(2026, 5, 15, 23, 59, 59, 999).getTime());
+  });
+
+  it('enforces minWidth, minHeight, and minDurationSec (videos/reels only)', () => {
+    const items: MediaItem[] = [
+      makeItem({ id: 'p_ok', type: 'photo', width: 1080, height: 1080 }),
+      makeItem({ id: 'p_short_w', type: 'photo', width: 700, height: 1080 }),
+      makeItem({ id: 'p_short_h', type: 'photo', width: 1080, height: 600 }),
+      makeItem({ id: 'p_nodim', type: 'photo' }),
+      makeItem({
+        id: 'v_short',
+        type: 'video',
+        width: 1280,
+        height: 720,
+        durationSec: 4.5,
+      }),
+      makeItem({
+        id: 'v_ok',
+        type: 'video',
+        width: 1280,
+        height: 720,
+        durationSec: 15,
+      }),
+      makeItem({
+        id: 'r_short',
+        type: 'reel',
+        width: 1080,
+        height: 1920,
+        durationSec: 9,
+      }),
+      makeItem({
+        id: 'r_ok',
+        type: 'reel',
+        width: 1080,
+        height: 1920,
+        durationSec: 30,
+      }),
+      makeItem({
+        id: 'v_nodur',
+        type: 'video',
+        width: 1280,
+        height: 720,
+      }),
+    ];
+
+    const filtered = filterMediaItems(
+      items,
+      makeFilter({
+        minWidth: 720,
+        minHeight: 720,
+        minDurationSec: 10,
+      }),
+    );
+
+    expect(filtered.map((i) => i.id)).toEqual([
+      'p_ok',
+      'p_nodim',
+      'v_ok',
+      'r_ok',
+      'v_nodur',
+    ]);
   });
 });
 
@@ -419,5 +482,269 @@ describe('inline button helpers & attachment', () => {
     expect(sentItems[1].hdUrl).toBe('https://video.fbcdn.net/hd_reel.mp4');
 
     manager.destroy();
+  });
+
+  it('attaches IG Carousel "All" pill button, resolves slides on demand, and calls sendEnqueueDownloads', async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <article id="ig-carousel-post">
+        <a href="https://www.instagram.com/p/CARO123/">post</a>
+        <div id="carousel-wrap">
+          <ul>
+            <li><img src="https://scontent.cdninstagram.com/slide1.jpg" width="1080" height="1080" /></li>
+            <li><img src="https://scontent.cdninstagram.com/slide2.jpg" width="1080" height="1080" /></li>
+          </ul>
+          <button aria-label="Next"></button>
+        </div>
+      </article>
+    `;
+
+    const imgs = document.querySelectorAll<HTMLImageElement>('#ig-carousel-post img');
+    for (const img of imgs) {
+      Object.defineProperty(img, 'naturalWidth', { value: 1080 });
+      Object.defineProperty(img, 'naturalHeight', { value: 1080 });
+    }
+
+    const slideItems: MediaItem[] = [
+      makeItem({
+        id: 'ig_s1',
+        platform: 'instagram',
+        shortcode: 'CARO123',
+        slideIndex: 1,
+        url: 'https://scontent.cdninstagram.com/slide1_hd.jpg',
+      }),
+      makeItem({
+        id: 'ig_s2',
+        platform: 'instagram',
+        shortcode: 'CARO123',
+        slideIndex: 2,
+        url: 'https://scontent.cdninstagram.com/slide2_hd.jpg',
+      }),
+      makeItem({
+        id: 'ig_s3',
+        platform: 'instagram',
+        shortcode: 'CARO123',
+        slideIndex: 3,
+        type: 'video',
+        url: 'https://scontent.cdninstagram.com/slide3_hd.mp4',
+      }),
+    ];
+
+    let resolvedCount = 0;
+    const enqueuedBatches: MediaItem[][] = [];
+
+    const igCtx = makeContext({
+      platform: 'instagram',
+      isFacebook: false,
+      isInstagram: true,
+      url: 'https://www.instagram.com/natgeo/',
+      pageKey: 'ig_natgeo',
+      tabType: 'posts',
+    });
+
+    const manager = new InlineButtonManager({
+      getLanguage: () => 'en',
+      getPageContext: () => igCtx,
+      lookupMediaItem: () => null,
+      lookupCarouselSlides: () => (resolvedCount > 0 ? slideItems : []),
+      resolveInstagramShortcodeAll: async (shortcode) => {
+        expect(shortcode).toBe('CARO123');
+        resolvedCount += 1;
+        return slideItems;
+      },
+      sendDownloadSingle: async () => ({ ok: true }),
+      sendEnqueueDownloads: async (items) => {
+        enqueuedBatches.push(items);
+        return { ok: true };
+      },
+    });
+
+    manager.scanAndAttach();
+    manager.scanAndAttach();
+
+    const carouselBtns = document.querySelectorAll<HTMLButtonElement>(
+      '[data-fb-bd-carousel-btn="1"]',
+    );
+    expect(carouselBtns).toHaveLength(1);
+    expect(carouselBtns[0].textContent).toContain('All');
+
+    carouselBtns[0].click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(resolvedCount).toBe(1);
+    expect(enqueuedBatches).toHaveLength(1);
+    expect(enqueuedBatches[0].map((i) => i.id)).toEqual([
+      'ig_s1',
+      'ig_s2',
+      'ig_s3',
+    ]);
+    expect(carouselBtns[0].textContent).toContain('Queued');
+
+    // After reset timer elapses, button restores idle label with resolved slide count
+    vi.advanceTimersByTime(2500);
+    expect(carouselBtns[0].textContent).toContain('All (3)');
+
+    manager.destroy();
+    vi.useRealTimers();
+  });
+
+  it('attaches quick-download button on active Story containers and marks items isStory: true', async () => {
+    document.body.innerHTML = `
+      <section id="story-viewer">
+        <div id="active-story">
+          <img src="https://scontent.fbcdn.net/v/story_frame.jpg" width="1080" height="1920" />
+        </div>
+        <div aria-hidden="true" id="hidden-story">
+          <img src="https://scontent.fbcdn.net/v/next_story.jpg" width="1080" height="1920" />
+        </div>
+      </section>
+    `;
+
+    for (const img of document.querySelectorAll<HTMLImageElement>('img')) {
+      Object.defineProperty(img, 'naturalWidth', { value: 1080 });
+      Object.defineProperty(img, 'naturalHeight', { value: 1920 });
+    }
+
+    const sentItems: MediaItem[] = [];
+    const storyCtx = makeContext({
+      platform: 'facebook',
+      url: 'https://www.facebook.com/stories/123456/',
+      pageKey: 'stories_123456',
+      tabType: 'stories',
+    });
+
+    const manager = new InlineButtonManager({
+      getLanguage: () => 'en',
+      getPageContext: () => storyCtx,
+      lookupMediaItem: () => null,
+      sendDownloadSingle: async (item) => {
+        sentItems.push(item);
+        return { ok: true };
+      },
+    });
+
+    manager.scanAndAttach();
+
+    const activeBtn = document.querySelector<HTMLButtonElement>(
+      '#active-story .fb-bd-inline-btn',
+    );
+    const hiddenBtn = document.querySelector<HTMLButtonElement>(
+      '#hidden-story .fb-bd-inline-btn',
+    );
+    expect(activeBtn).not.toBeNull();
+    expect(hiddenBtn).toBeNull();
+
+    activeBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sentItems).toHaveLength(1);
+    expect(sentItems[0].isStory).toBe(true);
+
+    manager.destroy();
+  });
+});
+
+describe('ContentController GUARD_TRIGGERED & carousel lookup', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    document.body.innerHTML = '';
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('pauses active scan and forwards GUARD_TRIGGERED to background on bridge alert', () => {
+    type RuntimeListener = (
+      msg: RuntimeMessage,
+      sender: chrome.runtime.MessageSender,
+      sendResponse: (res: unknown) => void,
+    ) => boolean;
+
+    const listeners: RuntimeListener[] = [];
+    const sentMessages: RuntimeMessage[] = [];
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        lastError: undefined,
+        sendMessage: vi.fn((msg: RuntimeMessage, cb?: (res: unknown) => void) => {
+          sentMessages.push(msg);
+          cb?.({ ok: true });
+        }),
+        onMessage: {
+          addListener: vi.fn((fn: RuntimeListener) => {
+            listeners.push(fn);
+          }),
+        },
+      },
+    });
+
+    const controller = new ContentController();
+    controller.init();
+
+    // Start scan via runtime listener
+    expect(listeners.length).toBeGreaterThan(0);
+    listeners[0](
+      {
+        type: 'CMD_START_SCAN',
+        filter: makeFilter(),
+        settings: createDefaultSettings({ scrollDelayMs: 1000 }),
+      },
+      {} as chrome.runtime.MessageSender,
+      () => {},
+    );
+    expect(controller.getScanStatus().state).toBe('scanning');
+
+    // Simulate GUARD_TRIGGERED posted from MAIN-world interceptor
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: window,
+        data: {
+          channel: WINDOW_BRIDGE_CHANNEL,
+          type: 'GUARD_TRIGGERED',
+          reason: 'rate_limit_429',
+          platform: 'instagram',
+          statusCode: 429,
+          url: 'https://www.instagram.com/api/v1/feed/reels_media/',
+        },
+      }),
+    );
+
+    expect(controller.getScanStatus().state).toBe('paused');
+    const guardMsg = sentMessages.find((m) => m.type === 'GUARD_TRIGGERED');
+    expect(guardMsg).toEqual({
+      type: 'GUARD_TRIGGERED',
+      reason: 'rate_limit_429',
+      platform: 'instagram',
+      statusCode: 429,
+      url: 'https://www.instagram.com/api/v1/feed/reels_media/',
+      tabId: undefined,
+    });
+
+    // Also verify lookupCarouselSlides returns sorted slides
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: window,
+        data: {
+          channel: WINDOW_BRIDGE_CHANNEL,
+          type: 'MEDIA_CAPTURED',
+          pageUrl: 'https://www.instagram.com/p/SORT999/',
+          items: [
+            makeItem({ id: 's2', shortcode: 'SORT999', slideIndex: 2 }),
+            makeItem({ id: 's1', shortcode: 'SORT999', slideIndex: 1 }),
+          ],
+        },
+      }),
+    );
+
+    expect(
+      controller.lookupCarouselSlides('SORT999').map((i) => i.id),
+    ).toEqual(['s1', 's2']);
+
+    controller.destroy();
   });
 });

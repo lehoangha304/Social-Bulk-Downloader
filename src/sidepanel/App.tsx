@@ -1,10 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, ScanSearch, Settings } from 'lucide-react';
+import {
+  AlertTriangle,
+  Download,
+  ExternalLink,
+  Layers,
+  Play,
+  ScanSearch,
+  Settings,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
 import { t } from '@shared/i18n';
 import type {
+  BatchJobState,
   DownloadTask,
   ExtensionSettings,
   ExtensionStateSnapshot,
+  GuardAlert,
+  GuardReason,
   MediaItem,
   PageContext,
   PageHistorySummary,
@@ -13,19 +26,21 @@ import type {
   ScanStatus,
 } from '@shared/types';
 import { createDefaultSettings } from '@shared/utils';
+import { BatchTab } from './components/BatchTab';
 import { Header } from './components/Header';
 import { QueueTab } from './components/QueueTab';
 import { ScanTab } from './components/ScanTab';
 import { SettingsTab } from './components/SettingsTab';
 import { uiText } from './localI18n';
 import {
+  BATCH_TIP_STORAGE_KEY,
   getActiveTabId,
   sendRuntimeMessage,
   THEME_STORAGE_KEY,
   type ThemeMode,
 } from './utils';
 
-type ActiveTab = 'scan' | 'queue' | 'settings';
+type ActiveTab = 'scan' | 'batch' | 'queue' | 'settings';
 
 const INITIAL_SCAN_STATUS: ScanStatus = {
   state: 'idle',
@@ -34,6 +49,23 @@ const INITIAL_SCAN_STATUS: ScanStatus = {
   scrollCount: 0,
   stagnantScrolls: 0,
   updatedAt: Date.now(),
+};
+
+const INITIAL_BATCH_JOB: BatchJobState = {
+  status: 'idle',
+  entries: [],
+  currentIndex: -1,
+  autoDownload: true,
+  updatedAt: Date.now(),
+};
+
+const GUARD_REASON_KEY_MAP: Record<
+  GuardReason,
+  'guardReasonRateLimit' | 'guardReasonCheckpoint' | 'guardReasonLoginWall'
+> = {
+  rate_limit_429: 'guardReasonRateLimit',
+  checkpoint: 'guardReasonCheckpoint',
+  login_wall: 'guardReasonLoginWall',
 };
 
 export const App: React.FC = () => {
@@ -46,6 +78,8 @@ export const App: React.FC = () => {
   const [scanStatus, setScanStatus] = useState<ScanStatus>(INITIAL_SCAN_STATUS);
   const [queue, setQueue] = useState<DownloadTask[]>([]);
   const [queuePaused, setQueuePaused] = useState(false);
+  const [guardAlert, setGuardAlert] = useState<GuardAlert | null>(null);
+  const [batchJob, setBatchJob] = useState<BatchJobState>(INITIAL_BATCH_JOB);
   const [historySummaries, setHistorySummaries] = useState<PageHistorySummary[]>([]);
 
   const [scanFilter, setScanFilter] = useState<ScanFilter>({
@@ -55,7 +89,10 @@ export const App: React.FC = () => {
   });
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [batchErrorBanner, setBatchErrorBanner] = useState<string | null>(null);
   const [savedIndicator, setSavedIndicator] = useState(false);
+  const [batchTipSeen, setBatchTipSeen] = useState(false);
+  const [pendingBatchDownload, setPendingBatchDownload] = useState<MediaItem[] | null>(null);
 
   const activeTabIdRef = useRef<number | undefined>(undefined);
   const pageContextRef = useRef<PageContext | null>(null);
@@ -79,7 +116,7 @@ export const App: React.FC = () => {
 
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       chrome.storage.local
-        .get(THEME_STORAGE_KEY)
+        .get([THEME_STORAGE_KEY, BATCH_TIP_STORAGE_KEY])
         .then((res) => {
           if (!mounted) return;
           const stored = res?.[THEME_STORAGE_KEY];
@@ -88,6 +125,7 @@ export const App: React.FC = () => {
           } else {
             setTheme(prefersDark ? 'dark' : 'light');
           }
+          setBatchTipSeen(Boolean(res?.[BATCH_TIP_STORAGE_KEY]));
         })
         .catch(() => {
           if (mounted) setTheme(prefersDark ? 'dark' : 'light');
@@ -121,6 +159,8 @@ export const App: React.FC = () => {
     setQueuePaused(snapshot.queuePaused);
     setSettings(snapshot.settings);
     setDownloadedIds(snapshot.downloadedIds);
+    setGuardAlert(snapshot.guardAlert ?? null);
+    setBatchJob(snapshot.batchJob ?? INITIAL_BATCH_JOB);
     setScanFilter((prev) => ({
       ...prev,
       skipDownloaded: snapshot.settings.skipDownloaded,
@@ -219,6 +259,14 @@ export const App: React.FC = () => {
         }
         case 'HISTORY_UPDATED': {
           setHistorySummaries(message.summaries);
+          break;
+        }
+        case 'GUARD_ALERT_UPDATED': {
+          setGuardAlert(message.guardAlert ?? null);
+          break;
+        }
+        case 'BATCH_JOB_UPDATED': {
+          setBatchJob(message.batchJob);
           break;
         }
       }
@@ -404,7 +452,7 @@ export const App: React.FC = () => {
     setSelectedIds(new Set());
   };
 
-  const handleDownloadSelected = async (itemsToDownload: MediaItem[]) => {
+  const executeEnqueueDownloads = async (itemsToDownload: MediaItem[]) => {
     if (itemsToDownload.length === 0) return;
     setErrorBanner(null);
     const res = await sendRuntimeMessage({
@@ -417,6 +465,67 @@ export const App: React.FC = () => {
       setActiveTab('queue');
     } else {
       setErrorBanner(res.error || t(settings.language, 'errorDownloadFailed'));
+    }
+  };
+
+  const handleDownloadSelected = async (itemsToDownload: MediaItem[]) => {
+    if (itemsToDownload.length === 0) return;
+    if (itemsToDownload.length > 10 && !batchTipSeen) {
+      setPendingBatchDownload(itemsToDownload);
+      return;
+    }
+    await executeEnqueueDownloads(itemsToDownload);
+  };
+
+  const handleConfirmBatchTipDownload = async () => {
+    const itemsToDownload = pendingBatchDownload;
+    setPendingBatchDownload(null);
+    setBatchTipSeen(true);
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.set({ [BATCH_TIP_STORAGE_KEY]: true }).catch(() => {});
+    }
+    if (itemsToDownload && itemsToDownload.length > 0) {
+      await executeEnqueueDownloads(itemsToDownload);
+    }
+  };
+
+  const handleDismissGuardAlert = async () => {
+    setGuardAlert(null);
+    await sendRuntimeMessage({ type: 'DISMISS_GUARD_ALERT' });
+  };
+
+  const handleStartBatch = async (urls: string[], autoDownload: boolean) => {
+    setBatchErrorBanner(null);
+    const res = await sendRuntimeMessage<BatchJobState>({
+      type: 'START_BATCH_URLS',
+      urls,
+      filter: scanFilter,
+      autoDownload,
+    });
+    if (res.ok && res.data) {
+      setBatchJob(res.data);
+    } else if (!res.ok) {
+      setBatchErrorBanner(res.error || t(settings.language, 'errorScanFailed'));
+    }
+  };
+
+  const handlePauseBatch = async () => {
+    await sendRuntimeMessage({ type: 'PAUSE_BATCH_URLS' });
+  };
+
+  const handleResumeBatch = async () => {
+    await sendRuntimeMessage({ type: 'RESUME_BATCH_URLS' });
+  };
+
+  const handleStopBatch = async () => {
+    await sendRuntimeMessage({ type: 'STOP_BATCH_URLS' });
+  };
+
+  const handleClearBatch = async () => {
+    setBatchErrorBanner(null);
+    const res = await sendRuntimeMessage<BatchJobState>({ type: 'CLEAR_BATCH_URLS' });
+    if (res.ok && res.data) {
+      setBatchJob(res.data);
     }
   };
 
@@ -497,10 +606,67 @@ export const App: React.FC = () => {
         onOpenInstagram={handleOpenInstagram}
       />
 
-      {/* 3-Tab Navigation Bar */}
+      {/* Guard Alert Banner */}
+      {guardAlert && (
+        <div
+          role="alert"
+          className="shrink-0 border-b border-amber-300 bg-amber-50 px-3 py-2.5 dark:border-amber-800/80 dark:bg-amber-950/50"
+        >
+          <div className="flex items-start gap-2">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold text-amber-950 dark:text-amber-200">
+                  {t(settings.language, 'guardBannerTitle')}
+                </span>
+                <span
+                  className={`rounded px-1.5 py-0.2 text-[9px] font-bold text-white uppercase ${
+                    guardAlert.platform === 'instagram'
+                      ? 'bg-gradient-to-r from-pink-500 to-amber-500'
+                      : 'bg-blue-600'
+                  }`}
+                >
+                  {guardAlert.platform === 'instagram' ? 'IG' : 'FB'}
+                </span>
+                {guardAlert.statusCode && (
+                  <span className="rounded bg-amber-200/80 px-1.5 py-0.2 font-mono text-[9px] font-semibold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200">
+                    HTTP {guardAlert.statusCode}
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-[11px] leading-snug text-amber-900 dark:text-amber-200/90">
+                {t(settings.language, GUARD_REASON_KEY_MAP[guardAlert.reason])}
+              </p>
+              <p className="mt-0.5 text-[10px] text-amber-800/80 dark:text-amber-300/80">
+                {t(settings.language, 'guardCooldownHint')}
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleResumeQueue()}
+                  className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-amber-700"
+                >
+                  <Play className="h-3 w-3 fill-current" />
+                  <span>{t(settings.language, 'resumeQueue')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDismissGuardAlert()}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 transition hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200 dark:hover:bg-amber-950"
+                >
+                  <X className="h-3 w-3" />
+                  <span>{t(settings.language, 'guardDismiss')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 4-Tab Navigation Bar */}
       <nav
         aria-label="Primary"
-        className="grid shrink-0 grid-cols-3 border-b border-slate-200 bg-white px-2 dark:border-slate-800 dark:bg-slate-900"
+        className="grid shrink-0 grid-cols-4 border-b border-slate-200 bg-white px-1 dark:border-slate-800 dark:bg-slate-900"
       >
         <TabButton
           active={activeTab === 'scan'}
@@ -508,6 +674,14 @@ export const App: React.FC = () => {
           icon={<ScanSearch className="h-3.5 w-3.5" />}
           label={uiText(settings.language, 'tabScan')}
           badge={items.length > 0 ? items.length : undefined}
+        />
+        <TabButton
+          active={activeTab === 'batch'}
+          onClick={() => setActiveTab('batch')}
+          icon={<Layers className="h-3.5 w-3.5" />}
+          label={uiText(settings.language, 'tabBatch')}
+          badge={batchJob.entries.length > 0 ? batchJob.entries.length : undefined}
+          pulse={batchJob.status === 'running'}
         />
         <TabButton
           active={activeTab === 'queue'}
@@ -555,6 +729,26 @@ export const App: React.FC = () => {
           />
         )}
 
+        {activeTab === 'batch' && (
+          <BatchTab
+            language={settings.language}
+            batchJob={batchJob}
+            scanFilter={scanFilter}
+            errorBanner={batchErrorBanner}
+            onChangeScanFilter={setScanFilter}
+            onToggleSkipDownloaded={(skip) => {
+              setScanFilter((prev) => ({ ...prev, skipDownloaded: skip }));
+              void handleUpdateSettings({ skipDownloaded: skip });
+            }}
+            onStartBatch={(urls, autoDownload) => void handleStartBatch(urls, autoDownload)}
+            onPauseBatch={() => void handlePauseBatch()}
+            onResumeBatch={() => void handleResumeBatch()}
+            onStopBatch={() => void handleStopBatch()}
+            onClearBatch={() => void handleClearBatch()}
+            onDismissError={() => setBatchErrorBanner(null)}
+          />
+        )}
+
         {activeTab === 'queue' && (
           <QueueTab
             language={settings.language}
@@ -582,6 +776,65 @@ export const App: React.FC = () => {
           />
         )}
       </main>
+
+      {/* Smart Batch Tip Modal (> 10 items) */}
+      {pendingBatchDownload && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="batch-tip-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-600 dark:bg-amber-950/70 dark:text-amber-400">
+                <AlertTriangle className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2
+                  id="batch-tip-title"
+                  className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+                >
+                  {uiText(settings.language, 'batchTipTitle', {
+                    count: pendingBatchDownload.length,
+                  })}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  {uiText(settings.language, 'askWhereToSaveDesc')}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleOpenChromeDownloadSettings}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>{uiText(settings.language, 'openChromeDownloadSettings')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleConfirmBatchTipDownload()}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{uiText(settings.language, 'batchTipConfirmDownload')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPendingBatchDownload(null)}
+                className="inline-flex w-full items-center justify-center rounded-lg px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+              >
+                {uiText(settings.language, 'cancelBtn')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

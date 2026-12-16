@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { DownloadTask, ExtensionSettings, MediaItem } from '@shared/types';
+import type { DownloadTask, ExtensionSettings, GuardAlert, MediaItem } from '@shared/types';
 import { createDefaultSettings } from '@shared/utils';
 import {
   DownloadQueueManager,
   extractFullResPhotoUrlFromHtml,
+  GuardDetectedError,
   isScaledOrThumbnailPhotoUrl,
   type QueueAdapter,
+  refreshExpiredMediaItem,
   resolveFullResPhotoUrl,
   shouldResolveFullResPhoto,
 } from './queue';
@@ -383,5 +385,284 @@ describe('DownloadQueueManager', () => {
 
     expect(fallbackUrls).toEqual(['https://video.xx.fbcdn.net/sd.mp4']);
     expect(muxFailHarness.manager.getTasks()[0].status).toBe('completed');
+  });
+
+  it('refreshes expired CDN URL on 403 error before retrying and succeeds', async () => {
+    const attemptedUrls: string[] = [];
+    const refreshCalls: MediaItem[] = [];
+
+    const { manager, completed } = createHarness(
+      { concurrency: 1, downloadDelayMs: 0 },
+      {
+        refreshMediaItem: async (item) => {
+          refreshCalls.push(item);
+          return {
+            ...item,
+            url: 'https://scontent.xx.fbcdn.net/fresh_token.jpg',
+            hdUrl: 'https://scontent.xx.fbcdn.net/fresh_token.jpg',
+          };
+        },
+        startDownload: async (opts) => {
+          attemptedUrls.push(opts.url);
+          if (opts.url.includes('expired_token')) {
+            throw new Error('SERVER_FORBIDDEN (HTTP 403)');
+          }
+        },
+      },
+    );
+
+    manager.enqueue([
+      makePhotoItem({
+        id: '101010',
+        url: 'https://scontent.xx.fbcdn.net/expired_token.jpg',
+        hdUrl: 'https://scontent.xx.fbcdn.net/expired_token.jpg',
+      }),
+    ]);
+
+    await flushQueueWork(6);
+    expect(refreshCalls).toHaveLength(1);
+    expect(attemptedUrls).toEqual([
+      'https://scontent.xx.fbcdn.net/expired_token.jpg',
+      'https://scontent.xx.fbcdn.net/fresh_token.jpg',
+    ]);
+    expect(completed).toHaveLength(1);
+    expect(manager.getTasks()[0].status).toBe('completed');
+  });
+
+  it('hydrates interrupted downloading/muxing tasks back to queued and serializes non-completed tasks', async () => {
+    const startedIds: string[] = [];
+    const { manager } = createHarness(
+      { concurrency: 1, downloadDelayMs: 0 },
+      {
+        startDownload: async (opts) => {
+          startedIds.push(opts.filename);
+        },
+      },
+    );
+
+    const baseItem = makePhotoItem({
+      id: 'hyd_1',
+      url: 'https://scontent.xx.fbcdn.net/full_1.jpg',
+      hdUrl: 'https://scontent.xx.fbcdn.net/full_1.jpg',
+    });
+
+    const persistedTasks: DownloadTask[] = [
+      {
+        id: 'dl_1000_1',
+        mediaId: 'hyd_1',
+        pageKey: 'sample_page',
+        mediaType: 'photo',
+        item: baseItem,
+        filename: 'sample_page/photos/hyd_1.jpg',
+        status: 'downloading',
+        progress: 45,
+        chromeDownloadId: 77,
+        retryCount: 0,
+        addedAt: 1000,
+      },
+      {
+        id: 'dl_1000_2',
+        mediaId: 'hyd_2',
+        pageKey: 'sample_page',
+        mediaType: 'video',
+        item: makeVideoItem({
+          id: 'hyd_2',
+          hdUrl: 'https://video.xx.fbcdn.net/hyd_2_hd.mp4',
+          needsMux: false,
+        }),
+        filename: 'sample_page/videos/hyd_2.mp4',
+        status: 'muxing',
+        progress: 60,
+        retryCount: 0,
+        addedAt: 1001,
+      },
+      {
+        id: 'dl_1000_3',
+        mediaId: 'hyd_3',
+        pageKey: 'sample_page',
+        mediaType: 'photo',
+        item: makePhotoItem({ id: 'hyd_3', hdUrl: 'https://scontent.xx.fbcdn.net/3.jpg' }),
+        filename: 'sample_page/photos/hyd_3.jpg',
+        status: 'failed',
+        progress: 0,
+        error: 'HTTP_503',
+        retryCount: 2,
+        addedAt: 1002,
+      },
+      {
+        id: 'dl_1000_4',
+        mediaId: 'hyd_4',
+        pageKey: 'sample_page',
+        mediaType: 'photo',
+        item: makePhotoItem({ id: 'hyd_4', hdUrl: 'https://scontent.xx.fbcdn.net/4.jpg' }),
+        filename: 'sample_page/photos/hyd_4.jpg',
+        status: 'completed',
+        progress: 100,
+        retryCount: 0,
+        addedAt: 1003,
+        completedAt: 2000,
+      },
+    ];
+
+    // Hydrate while paused to verify interrupted tasks are normalized to queued before running
+    manager.hydrateTasks(persistedTasks, true);
+    expect(manager.isPaused()).toBe(true);
+
+    const snapshot = manager.getSerializableSnapshot();
+    expect(snapshot.queuePaused).toBe(true);
+    expect(snapshot.tasks).toHaveLength(3);
+    expect(snapshot.tasks[0]).toMatchObject({
+      id: 'dl_1000_1',
+      status: 'queued',
+      progress: 0,
+      chromeDownloadId: undefined,
+    });
+    expect(snapshot.tasks[1]).toMatchObject({
+      id: 'dl_1000_2',
+      status: 'queued',
+      progress: 0,
+    });
+    expect(snapshot.tasks[2]).toMatchObject({
+      id: 'dl_1000_3',
+      status: 'failed',
+    });
+
+    // Resuming runs the restored queued tasks
+    manager.resume();
+    await flushQueueWork(6);
+    expect(startedIds).toEqual([
+      'sample_page/photos/hyd_1.jpg',
+      'sample_page/videos/hyd_2.mp4',
+    ]);
+  });
+
+  it('triggers onGuardTriggered and pauses queue on HTTP 429', async () => {
+    const alerts: GuardAlert[] = [];
+    let attempts = 0;
+
+    const { manager } = createHarness(
+      { concurrency: 1, downloadDelayMs: 0 },
+      {
+        onGuardTriggered: (alert) => {
+          alerts.push(alert);
+        },
+        startDownload: async () => {
+          attempts += 1;
+          throw new Error('HTTP_429 TOO_MANY_REQUESTS');
+        },
+      },
+    );
+
+    manager.enqueue([
+      makePhotoItem({
+        id: 'guard_1',
+        url: 'https://scontent.xx.fbcdn.net/guard_1.jpg',
+        hdUrl: 'https://scontent.xx.fbcdn.net/guard_1.jpg',
+      }),
+      makePhotoItem({
+        id: 'guard_2',
+        url: 'https://scontent.xx.fbcdn.net/guard_2.jpg',
+        hdUrl: 'https://scontent.xx.fbcdn.net/guard_2.jpg',
+      }),
+    ]);
+
+    await flushQueueWork(6);
+
+    expect(attempts).toBe(1);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].reason).toBe('rate_limit_429');
+    expect(alerts[0].statusCode).toBe(429);
+    expect(manager.isPaused()).toBe(true);
+    expect(manager.getTasks()[0].status).toBe('queued');
+    expect(manager.getTasks()[1].status).toBe('queued');
+  });
+});
+
+describe('Expired media item refresher', () => {
+  it('forces Facebook photo refresh even when URL does not match thumbnail pattern', async () => {
+    const fullItem = makePhotoItem({
+      id: '555666',
+      url: 'https://scontent.xx.fbcdn.net/v/t39.30808-6/full_expired_n.jpg',
+      hdUrl: 'https://scontent.xx.fbcdn.net/v/t39.30808-6/full_expired_n.jpg',
+    });
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<script type="application/json">{"viewer_image":{"uri":"https:\\/\\/scontent.xx.fbcdn.net\\/v\\/t39.30808-6\\/full_fresh_n.jpg?oe=999","width":2048,"height":1536}}</script>`,
+        { status: 200 },
+      ),
+    );
+
+    // Without forceRefresh, shouldResolveFullResPhoto is false so URL stays unchanged
+    const skipped = await resolveFullResPhotoUrl(fullItem, fetchMock, 12_000, false);
+    expect(skipped).toBe(fullItem.hdUrl);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // refreshExpiredMediaItem passes forceRefresh = true
+    const refreshed = await refreshExpiredMediaItem(fullItem, fetchMock);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(refreshed?.url).toBe('https://scontent.xx.fbcdn.net/v/t39.30808-6/full_fresh_n.jpg?oe=999');
+    expect(refreshed?.hdUrl).toBe('https://scontent.xx.fbcdn.net/v/t39.30808-6/full_fresh_n.jpg?oe=999');
+  });
+
+  it('refreshes Facebook video and Instagram media from permalink hydration JSON and throws GuardDetectedError on 429', async () => {
+    const fbVideo = makeVideoItem({
+      id: '777888999',
+      platform: 'facebook',
+      permalink: 'https://www.facebook.com/nasa/videos/777888999/',
+      url: 'https://video.xx.fbcdn.net/old_sd.mp4',
+      sdUrl: 'https://video.xx.fbcdn.net/old_sd.mp4',
+      dashVideoUrl: undefined,
+      dashAudioUrl: undefined,
+      needsMux: false,
+    });
+
+    const fbFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<script type="application/json" data-sjs>for (;;);{"video":{"__typename":"Video","id":"777888999","browser_native_hd_url":"https:\\/\\/video.xx.fbcdn.net\\/fresh_hd.mp4?oe=abc","browser_native_sd_url":"https:\\/\\/video.xx.fbcdn.net\\/fresh_sd.mp4?oe=abc"}}</script>`,
+        { status: 200 },
+      ),
+    );
+
+    const refreshedFb = await refreshExpiredMediaItem(fbVideo, fbFetch);
+    expect(fbFetch).toHaveBeenCalledWith(
+      fbVideo.permalink,
+      expect.objectContaining({ credentials: 'include' }),
+    );
+    expect(refreshedFb?.hdUrl).toBe('https://video.xx.fbcdn.net/fresh_hd.mp4?oe=abc');
+    expect(refreshedFb?.sdUrl).toBe('https://video.xx.fbcdn.net/fresh_sd.mp4?oe=abc');
+
+    const igReel: MediaItem = {
+      id: '3344556677',
+      platform: 'instagram',
+      type: 'reel',
+      pageKey: 'ig_natgeo',
+      shortcode: 'C8FreshCode',
+      url: 'https://cdninstagram.com/old_reel.mp4',
+      discoveredAt: 1_700_000_000_000,
+      source: 'network',
+    };
+
+    const igFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<script type="application/json">{"media":{"pk":"3344556677","code":"C8FreshCode","product_type":"clips","video_versions":[{"url":"https:\\/\\/cdninstagram.com\\/fresh_reel_hd.mp4","width":1080,"height":1920}]}}</script>`,
+        { status: 200 },
+      ),
+    );
+
+    const refreshedIg = await refreshExpiredMediaItem(igReel, igFetch);
+    expect(igFetch).toHaveBeenCalledWith(
+      'https://www.instagram.com/reel/C8FreshCode/',
+      expect.objectContaining({ credentials: 'include' }),
+    );
+    expect(refreshedIg?.hdUrl).toBe('https://cdninstagram.com/fresh_reel_hd.mp4');
+
+    const rateLimitedFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response('Too many requests', { status: 429 }));
+
+    await expect(refreshExpiredMediaItem(igReel, rateLimitedFetch)).rejects.toBeInstanceOf(
+      GuardDetectedError,
+    );
   });
 });

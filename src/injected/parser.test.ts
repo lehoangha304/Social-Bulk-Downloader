@@ -381,3 +381,143 @@ describe('parseHydrationScripts', () => {
     expect(reel?.hdUrl).toBe('https://video.fbcdn.net/hydration_reel.mp4');
   });
 });
+
+describe('Facebook Albums & Stories extraction', () => {
+  it('extracts albumName from Album, MediaSet, and album.name containers', () => {
+    const payload = {
+      data: {
+        albumContainer: {
+          __typename: 'Album',
+          title: { text: 'Autumn Landscapes' },
+          media: {
+            edges: [
+              {
+                node: {
+                  __typename: 'Photo',
+                  id: '910001',
+                  photo_image: {
+                    uri: 'https://scontent.xx.fbcdn.net/album_a1.jpg',
+                    width: 1600,
+                    height: 1200,
+                  },
+                },
+              },
+            ],
+          },
+        },
+        mediaSetWrapper: {
+          media_set: {
+            __typename: 'MediaSet',
+            title: { text: 'Studio Portraits' },
+            media: {
+              nodes: [
+                {
+                  __typename: 'Photo',
+                  id: '910002',
+                  photo_image: {
+                    uri: 'https://scontent.xx.fbcdn.net/album_b1.jpg',
+                    width: 1200,
+                    height: 1600,
+                  },
+                },
+              ],
+            },
+          },
+        },
+        directPhoto: {
+          __typename: 'Photo',
+          id: '910003',
+          album: { name: 'Direct Album Name' },
+          photo_image: {
+            uri: 'https://scontent.xx.fbcdn.net/album_c1.jpg',
+            width: 1080,
+            height: 1080,
+          },
+        },
+      },
+    };
+
+    const items = extractMediaFromPayload(payload, {
+      pageUrl: 'https://www.facebook.com/DemoPage/photos_albums',
+    });
+
+    expect(items).toHaveLength(3);
+    expect(items.find((i) => i.id === '910001')?.albumName).toBe('Autumn Landscapes');
+    expect(items.find((i) => i.id === '910002')?.albumName).toBe('Studio Portraits');
+    expect(items.find((i) => i.id === '910003')?.albumName).toBe('Direct Album Name');
+    expect(items.every((i) => i.isStory === undefined)).toBe(true);
+  });
+
+  it('extracts Facebook Stories from UnifiedStoryBucket, StoryBucket, story_card, and /stories/ routes', () => {
+    const payload = {
+      data: {
+        viewer: {
+          story_bucket: {
+            __typename: 'StoryBucket',
+            bucket_type: 'FRIEND_STORY',
+            story_cards: [
+              {
+                __typename: 'StoryCard',
+                story_card: { id: 'card_1' },
+                attachments: [
+                  {
+                    media: {
+                      __typename: 'Photo',
+                      id: '810001',
+                      photo_image: {
+                        uri: 'https://scontent.xx.fbcdn.net/story_photo.jpg',
+                        width: 1080,
+                        height: 1920,
+                      },
+                    },
+                  },
+                ],
+              },
+              {
+                __typename: 'StoryCard',
+                attachments: [
+                  {
+                    media: {
+                      __typename: 'Video',
+                      id: '810002',
+                      is_reel: true,
+                      browser_native_hd_url: 'https://video.xx.fbcdn.net/story_reel.mp4',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const items = extractMediaFromPayload(payload, {
+      pageUrl: 'https://www.facebook.com/DemoPage/posts',
+    });
+
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      id: '810001',
+      type: 'photo',
+      isStory: true,
+    });
+    expect(items[1]).toMatchObject({
+      id: '810002',
+      type: 'reel',
+      isStory: true,
+    });
+
+    const routeStoryItems = extractMediaFromPayload(
+      {
+        __typename: 'Video',
+        id: '810003',
+        playable_url_quality_hd: 'https://video.xx.fbcdn.net/route_story.mp4',
+      },
+      { pageUrl: 'https://www.facebook.com/stories/123456789/' },
+    );
+    expect(routeStoryItems).toHaveLength(1);
+    expect(routeStoryItems[0].isStory).toBe(true);
+    expect(routeStoryItems[0].type).toBe('video');
+  });
+});

@@ -207,4 +207,92 @@ describe('instagram parser', () => {
       shortcode: 'C7Nasa1',
     });
   });
+
+  it('extracts Instagram Stories and Highlights from reels_media and /stories/highlights/ hydration', () => {
+    const restPayload = {
+      reels_media: [
+        {
+          id: 'highlight:17987654321',
+          reel_type: 'highlight_reel',
+          title: 'Tokyo 2026',
+          user: { username: 'anon_creator' },
+          cover_media: {
+            cropped_image_version: {
+              url: 'https://scontent.cdninstagram.com/highlight_cover.jpg',
+            },
+          },
+          items: [
+            {
+              pk: '701001001',
+              media_type: 1,
+              product_type: 'story',
+              taken_at: 1740200000,
+              image_versions2: {
+                candidates: [
+                  { url: 'https://scontent.cdninstagram.com/hl_photo_1080.jpg', width: 1080, height: 1920 },
+                ],
+              },
+            },
+            {
+              pk: '701001002',
+              media_type: 2,
+              product_type: 'story',
+              taken_at: 1740200200,
+              video_versions: [
+                { url: 'https://scontent.cdninstagram.com/hl_video_720.mp4', width: 720, height: 1280 },
+              ],
+              video_dash_manifest:
+                '<MPD><Period><AdaptationSet mimeType="video/mp4"><Representation codecs="avc1.64002a" width="1080" height="1920" bandwidth="2500000"><BaseURL>https://scontent.cdninstagram.com/hl_dash_1080.mp4</BaseURL></Representation></AdaptationSet><AdaptationSet mimeType="audio/mp4"><Representation codecs="mp4a.40.2" bandwidth="128000"><BaseURL>https://scontent.cdninstagram.com/hl_dash_audio.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>',
+            },
+          ],
+        },
+      ],
+    };
+
+    const restItems = extractInstagramMediaFromPayload(restPayload, {
+      pageUrl: 'https://www.instagram.com/stories/highlights/17987654321/',
+    });
+
+    expect(restItems).toHaveLength(2);
+    expect(restItems[0]).toMatchObject({
+      id: '701001001',
+      type: 'photo',
+      isStory: true,
+      albumName: 'Tokyo 2026',
+      pageKey: 'ig_highlights_17987654321',
+      url: 'https://scontent.cdninstagram.com/hl_photo_1080.jpg',
+    });
+    expect(restItems[1]).toMatchObject({
+      id: '701001002',
+      type: 'video',
+      isStory: true,
+      albumName: 'Tokyo 2026',
+      needsMux: true,
+      dashVideoUrl: 'https://scontent.cdninstagram.com/hl_dash_1080.mp4',
+      dashAudioUrl: 'https://scontent.cdninstagram.com/hl_dash_audio.mp4',
+    });
+
+    const hydrationDoc = new DOMParser().parseFromString(
+      `<!doctype html><html><head><title>anon_creator • Instagram</title></head><body>
+        <script type="application/json">{"data":{"xdt_api__v1__feed__reels_media__connection":{"edges":[{"node":{"id":"99001","reel_type":"user_reel","user":{"username":"anon_creator"},"items":[{"pk":"702001001","media_type":1,"image_versions2":{"candidates":[{"url":"https://scontent.cdninstagram.com/user_story.jpg","width":1080,"height":1920}]}}]}}]}}}</script>
+      </body></html>`,
+      'text/html',
+    );
+
+    const storyItems = parseInstagramHydrationScripts(
+      hydrationDoc,
+      'https://www.instagram.com/stories/anon_creator/',
+      5000,
+    );
+
+    expect(storyItems).toHaveLength(1);
+    expect(storyItems[0]).toMatchObject({
+      id: '702001001',
+      type: 'photo',
+      isStory: true,
+      pageKey: 'ig_anon_creator',
+      url: 'https://scontent.cdninstagram.com/user_story.jpg',
+    });
+    expect(storyItems[0].albumName).toBeUndefined();
+  });
 });

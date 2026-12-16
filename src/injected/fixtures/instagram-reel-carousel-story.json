@@ -1,0 +1,202 @@
+{
+  "data": {
+    "xdt_api__v1__clips__user__connection_v2": {
+      "edges": [
+        {
+          "node": {
+            "media": {
+              "pk": "401001001001",
+              "id": "401001001001_99001",
+              "code": "C9DemoReel1",
+              "media_type": 2,
+              "product_type": "clips",
+              "taken_at": 1740100000,
+              "video_duration": 18.2,
+              "caption": {
+                "text": "Morning pour-over routine"
+              },
+              "user": {
+                "username": "anon_traveler",
+                "full_name": "Anon Traveler"
+              },
+              "image_versions2": {
+                "candidates": [
+                  {
+                    "url": "https://scontent.cdninstagram.com/v/t51.2885-15/reel_cover_1080.jpg?oh=rc1",
+                    "width": 1080,
+                    "height": 1920
+                  },
+                  {
+                    "url": "https://scontent.cdninstagram.com/v/t51.2885-15/reel_cover_480.jpg?oh=rc2",
+                    "width": 480,
+                    "height": 853
+                  }
+                ]
+              },
+              "video_versions": [
+                {
+                  "url": "https://scontent.cdninstagram.com/v/t50.2886-16/reel_720.mp4?oh=rv720",
+                  "width": 720,
+                  "height": 1280,
+                  "type": 101
+                }
+              ],
+              "video_dash_manifest": "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"><Period><AdaptationSet mimeType=\"video/mp4\"><Representation codecs=\"avc1.64002a\" width=\"1080\" height=\"1920\" bandwidth=\"3100000\"><BaseURL>https://scontent.cdninstagram.com/v/t50.2886-16/reel_dash_1080.mp4?a=1&amp;b=2</BaseURL></Representation></AdaptationSet><AdaptationSet mimeType=\"audio/mp4\"><Representation codecs=\"mp4a.40.2\" bandwidth=\"128000\"><BaseURL>https://scontent.cdninstagram.com/v/t50.2886-16/reel_dash_audio.mp4?a=1&amp;b=2</BaseURL></Representation></AdaptationSet></Period></MPD>"
+            }
+          }
+        }
+      ]
+    },
+    "xdt_api__v1__feed__user_timeline_graphql_connection": {
+      "edges": [
+        {
+          "node": {
+            "pk": "402002002001",
+            "code": "C9DemoCaro1",
+            "media_type": 8,
+            "taken_at": 1740110000,
+            "caption": {
+              "text": "Weekend gallery walk"
+            },
+            "user": {
+              "username": "anon_traveler"
+            },
+            "image_versions2": {
+              "candidates": [
+                {
+                  "url": "https://scontent.cdninstagram.com/v/t51.2885-15/caro_parent_cover.jpg",
+                  "width": 1080,
+                  "height": 1080
+                }
+              ]
+            },
+            "carousel_media": [
+              {
+                "pk": "402002002001_1",
+                "media_type": 1,
+                "image_versions2": {
+                  "candidates": [
+                    {
+                      "url": "https://scontent.cdninstagram.com/v/t51.2885-15/caro_slide1_1440.jpg",
+                      "width": 1440,
+                      "height": 1440
+                    },
+                    {
+                      "url": "https://scontent.cdninstagram.com/v/t51.2885-15/caro_slide1_640.jpg",
+                      "width": 640,
+                      "height": 640
+                    }
+                  ]
+                }
+              },
+              {
+                "pk": "402002002001_2",
+                "media_type": 2,
+                "video_duration": 9.4,
+                "image_versions2": {
+                  "candidates": [
+                    {
+                      "url": "https://scontent.cdninstagram.com/v/t51.2885-15/caro_slide2_poster.jpg",
+                      "width": 640,
+                      "height": 800
+                    }
+                  ]
+                },
+                "video_versions": [
+                  {
+                    "url": "https://scontent.cdninstagram.com/v/t50.2886-16/caro_slide2_hd.mp4",
+                    "width": 1080,
+                    "height": 1350,
+                    "type": 101
+                  }
+                ]
+              },
+              {
+                "pk": "402002002001_3",
+                "media_type": 1,
+                "image_versions2": {
+                  "candidates": [
+                    {
+                      "url": "https://scontent.cdninstagram.com/v/t51.2885-15/caro_slide3_1440.jpg",
+                      "width": 1440,
+                      "height": 1800
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "xdt_api__v1__feed__reels_media__connection": {
+      "edges": [
+        {
+          "node": {
+            "id": "highlight:18000123456",
+            "reel_type": "highlight_reel",
+            "title": "Kyoto Autumn",
+            "user": {
+              "username": "anon_traveler",
+              "pk": "99001"
+            },
+            "cover_media": {
+              "cropped_image_version": {
+                "url": "https://scontent.cdninstagram.com/v/t51.2885-15/highlight_cover.jpg"
+              }
+            },
+            "items": [
+              {
+                "pk": "403003003001",
+                "id": "403003003001_99001",
+                "media_type": 1,
+                "product_type": "story",
+                "taken_at": 1740120000,
+                "image_versions2": {
+                  "candidates": [
+                    {
+                      "url": "https://scontent.cdninstagram.com/v/t51.2885-15/story_highlight_photo_1080.jpg",
+                      "width": 1080,
+                      "height": 1920
+                    },
+                    {
+                      "url": "https://scontent.cdninstagram.com/v/t51.2885-15/story_highlight_photo_480.jpg",
+                      "width": 480,
+                      "height": 853
+                    }
+                  ]
+                }
+              },
+              {
+                "pk": "403003003002",
+                "id": "403003003002_99001",
+                "media_type": 2,
+                "product_type": "story",
+                "taken_at": 1740120300,
+                "video_duration": 11.0,
+                "image_versions2": {
+                  "candidates": [
+                    {
+                      "url": "https://scontent.cdninstagram.com/v/t51.2885-15/story_highlight_vid_poster.jpg",
+                      "width": 480,
+                      "height": 853
+                    }
+                  ]
+                },
+                "video_versions": [
+                  {
+                    "url": "https://scontent.cdninstagram.com/v/t50.2886-16/story_highlight_vid_720.mp4",
+                    "width": 720,
+                    "height": 1280,
+                    "type": 101
+                  }
+                ],
+                "video_dash_manifest": "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"><Period><AdaptationSet mimeType=\"video/mp4\"><Representation codecs=\"avc1.64002a\" width=\"1080\" height=\"1920\" bandwidth=\"2900000\"><BaseURL>https://scontent.cdninstagram.com/v/t50.2886-16/story_dash_1080.mp4?oh=sdv</BaseURL></Representation></AdaptationSet><AdaptationSet mimeType=\"audio/mp4\"><Representation codecs=\"mp4a.40.2\" bandwidth=\"128000\"><BaseURL>https://scontent.cdninstagram.com/v/t50.2886-16/story_dash_audio.mp4?oh=sda</BaseURL></Representation></AdaptationSet></Period></MPD>"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

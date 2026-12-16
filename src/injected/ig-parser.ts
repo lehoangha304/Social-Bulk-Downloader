@@ -22,7 +22,9 @@ interface IgWalkContext {
   authorName?: string;
   permalink?: string;
   shortcode?: string;
+  albumName?: string;
   isReelContext?: boolean;
+  isStory?: boolean;
 }
 
 interface IgImageCandidate {
@@ -214,11 +216,47 @@ function extractVideoVersions(obj: Record<string, unknown>): IgVideoVersion[] {
   return versions;
 }
 
+const STORY_SUBTREE_KEYS = new Set([
+  'reels_media',
+  'xdt_api__v1__feed__reels_media__connection',
+  'story_bucket',
+]);
+
+function extractHighlightTitle(obj: Record<string, unknown>): string | undefined {
+  if (typeof obj.title === 'string' && obj.title.trim()) {
+    return obj.title.trim();
+  }
+  if (isPlainRecord(obj.title) && typeof obj.title.text === 'string' && obj.title.text.trim()) {
+    return obj.title.text.trim();
+  }
+  return undefined;
+}
+
+function isStoryContainerObj(obj: Record<string, unknown>): boolean {
+  if (typeof obj.reel_type === 'string' && obj.reel_type.trim().length > 0) {
+    return true;
+  }
+  if (typeof obj.id === 'string' && obj.id.startsWith('highlight:')) {
+    return true;
+  }
+  if (
+    Array.isArray(obj.items) &&
+    (obj.expiring_at !== undefined ||
+      obj.latest_reel_media !== undefined ||
+      obj.seen !== undefined ||
+      typeof obj.title === 'string' ||
+      obj.is_story === true)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isReelNode(obj: Record<string, unknown>, ctx: IgWalkContext, permalink?: string): boolean {
   if (obj.product_type === 'clips' || obj.is_reel === true) return true;
   if (isPlainRecord(obj.clips_metadata)) return true;
   if (permalink && /\/reels?\//i.test(permalink)) return true;
-  if (ctx.isReelContext) return true;
+  if (ctx.isReelContext && !ctx.isStory && obj.product_type !== 'story') return true;
   return false;
 }
 
@@ -298,8 +336,14 @@ function buildSingleMediaItem(
     if (!primaryUrl) return null;
 
     const reel = isReelNode(obj, ctx, ctx.permalink);
+    const isStory = Boolean(ctx.isStory || obj.product_type === 'story' || obj.is_story === true);
+    const albumName = ctx.albumName;
     const mediaType: MediaType = reel ? 'reel' : 'video';
-    const permalink = buildIgPermalink(shortcode, reel, ctx.permalink);
+    const storyFallbackPermalink =
+      isStory && authorName
+        ? `https://www.instagram.com/stories/${authorName}/${rawId}/`
+        : ctx.permalink;
+    const permalink = buildIgPermalink(shortcode, reel, storyFallbackPermalink);
 
     const width =
       parsePositiveNumber(obj.original_width) ??
@@ -333,6 +377,8 @@ function buildSingleMediaItem(
       permalink,
       shortcode,
       slideIndex,
+      albumName,
+      ...(isStory ? { isStory: true } : {}),
       caption,
       authorName,
       source: 'network',
@@ -342,7 +388,13 @@ function buildSingleMediaItem(
   // Photo item
   if (imageCandidates.length === 0) return null;
   const bestImg = imageCandidates[0];
-  const permalink = buildIgPermalink(shortcode, false, ctx.permalink);
+  const isStory = Boolean(ctx.isStory || obj.product_type === 'story' || obj.is_story === true);
+  const albumName = ctx.albumName;
+  const storyFallbackPermalink =
+    isStory && authorName
+      ? `https://www.instagram.com/stories/${authorName}/${rawId}/`
+      : ctx.permalink;
+  const permalink = buildIgPermalink(shortcode, false, storyFallbackPermalink);
 
   return {
     id: rawId,
@@ -360,6 +412,8 @@ function buildSingleMediaItem(
     permalink,
     shortcode,
     slideIndex,
+    albumName,
+    ...(isStory ? { isStory: true } : {}),
     caption,
     authorName,
     source: 'network',
@@ -417,6 +471,16 @@ export function extractInstagramMediaFromPayload(
       (typeof obj.shortcode === 'string' && obj.shortcode.trim()) ||
       ctx.shortcode;
 
+    const objIsStoryContainer = isStoryContainerObj(obj);
+    const isStory =
+      ctx.isStory ||
+      objIsStoryContainer ||
+      obj.product_type === 'story' ||
+      obj.is_story === true;
+    const albumName =
+      (objIsStoryContainer || ctx.isStory ? extractHighlightTitle(obj) : undefined) ??
+      ctx.albumName;
+
     const nextCtx: IgWalkContext = {
       createdAt:
         normalizeTimestampMs(obj.taken_at) ??
@@ -425,10 +489,12 @@ export function extractInstagramMediaFromPayload(
       caption: extractIgCaption(obj) ?? ctx.caption,
       authorName: extractIgAuthor(obj) ?? ctx.authorName,
       shortcode,
+      albumName,
+      isStory,
       permalink:
         buildIgPermalink(
           shortcode,
-          isReelNode(obj, ctx, ctx.permalink),
+          isReelNode(obj, { ...ctx, isStory }, ctx.permalink),
           ctx.permalink,
         ) ?? ctx.permalink,
       isReelContext:
@@ -493,18 +559,24 @@ export function extractInstagramMediaFromPayload(
         key === 'image_versions2' ||
         key === 'video_versions' ||
         key === 'display_resources' ||
-        key === 'video_dash_manifest'
+        key === 'video_dash_manifest' ||
+        key === 'cover_media'
       ) {
         continue;
       }
       if (value && typeof value === 'object') {
-        walk(value, depth + 1, nextCtx);
+        const childCtx =
+          STORY_SUBTREE_KEYS.has(key) && !nextCtx.isStory
+            ? { ...nextCtx, isStory: true }
+            : nextCtx;
+        walk(value, depth + 1, childCtx);
       }
     }
   }
 
   walk(payload, 0, {
     isReelContext: pageCtx.tabType === 'reels',
+    isStory: pageCtx.tabType === 'stories',
   });
 
   return mergeMediaItems([], collected).items;
@@ -536,7 +608,8 @@ export function parseInstagramHydrationScripts(
       !raw.includes('video_versions') &&
       !raw.includes('video_dash_manifest') &&
       !raw.includes('display_url') &&
-      !raw.includes('carousel_media')
+      !raw.includes('carousel_media') &&
+      !raw.includes('reels_media')
     ) {
       continue;
     }

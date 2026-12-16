@@ -1,12 +1,16 @@
 import { historyDb } from '@shared/db';
 import type {
+  BatchJobState,
+  BatchUrlEntry,
   DownloadTask,
   ExtensionSettings,
   ExtensionStateSnapshot,
+  GuardAlert,
   MediaItem,
   PageContext,
   RuntimeMessage,
   RuntimeResponse,
+  ScanFilter,
   ScanStatus,
 } from '@shared/types';
 import {
@@ -14,15 +18,22 @@ import {
   detectPageContext,
   isSupportedPageContext,
   mergeMediaItems,
+  parseBatchUrlsInput,
 } from '@shared/utils';
 import {
   DownloadQueueManager,
   type MuxRequestParams,
   type MuxResponse,
+  refreshExpiredMediaItem,
   resolveFullResPhotoUrl,
 } from './queue';
 
 const SETTINGS_STORAGE_KEY = 'fb_bd_settings';
+const QUEUE_SNAPSHOT_STORAGE_KEY = 'fb_bd_queue_snapshot';
+const QUEUE_PERSIST_DEBOUNCE_MS = 250;
+const BATCH_TAB_LOAD_TIMEOUT_MS = 25_000;
+const BATCH_HYDRATION_WAIT_MS = 1_500;
+const BATCH_SCAN_TIMEOUT_MS = 90_000;
 const OFFSCREEN_DOCUMENT_PATH = 'offscreen/offscreen.html';
 
 interface TabState {
@@ -46,7 +57,66 @@ const pendingMuxWaiters = new Map<string, (result: MuxResponse) => void>();
 
 let currentSettings: ExtensionSettings = createDefaultSettings();
 let settingsLoadedPromise: Promise<void> | null = null;
+let queueHydratedPromise: Promise<void> | null = null;
+let persistQueueTimer: ReturnType<typeof setTimeout> | null = null;
 let creatingOffscreenPromise: Promise<void> | null = null;
+
+let guardAlert: GuardAlert | null = null;
+
+function createEmptyBatchJobState(): BatchJobState {
+  return {
+    status: 'idle',
+    entries: [],
+    currentIndex: -1,
+    autoDownload: true,
+    updatedAt: Date.now(),
+  };
+}
+
+let batchJob: BatchJobState = createEmptyBatchJobState();
+let batchRunToken = 0;
+let batchActiveTabId: number | undefined;
+let batchResumeWaiters: Array<() => void> = [];
+const batchScanWaiters = new Map<number, () => void>();
+
+function cloneBatchJobState(): BatchJobState {
+  return {
+    ...batchJob,
+    filter: batchJob.filter
+      ? { ...batchJob.filter, mediaTypes: [...batchJob.filter.mediaTypes] }
+      : undefined,
+    entries: batchJob.entries.map((entry) => ({ ...entry })),
+  };
+}
+
+function emitBatchJobUpdated(): void {
+  batchJob.updatedAt = Date.now();
+  broadcastMessage({
+    type: 'BATCH_JOB_UPDATED',
+    batchJob: cloneBatchJobState(),
+  });
+}
+
+function resolveBatchResumeWaiters(): void {
+  const waiters = batchResumeWaiters;
+  batchResumeWaiters = [];
+  for (const resolve of waiters) {
+    resolve();
+  }
+}
+
+function notifyBatchScanWaiter(tabId?: number): void {
+  if (typeof tabId !== 'number') return;
+  const waiter = batchScanWaiters.get(tabId);
+  if (waiter) {
+    batchScanWaiters.delete(tabId);
+    waiter();
+  }
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function createIdleScanStatus(tabId?: number, pageKey?: string): ScanStatus {
   return {
@@ -310,10 +380,48 @@ async function syncDownloadedIdsToPageTabs(pageKey: string): Promise<string[]> {
   return ids;
 }
 
+function schedulePersistQueueSnapshot(): void {
+  if (persistQueueTimer !== null) {
+    clearTimeout(persistQueueTimer);
+  }
+  persistQueueTimer = setTimeout(() => {
+    persistQueueTimer = null;
+    try {
+      const snapshot = downloadQueue.getSerializableSnapshot();
+      void chrome.storage.local
+        .set({ [QUEUE_SNAPSHOT_STORAGE_KEY]: snapshot })
+        .catch(() => {});
+    } catch {
+      // Ignore storage persistence errors
+    }
+  }, QUEUE_PERSIST_DEBOUNCE_MS);
+}
+
+async function ensureQueueHydrated(): Promise<void> {
+  if (!queueHydratedPromise) {
+    queueHydratedPromise = (async () => {
+      await ensureSettingsLoaded();
+      try {
+        const stored = await chrome.storage.local.get(QUEUE_SNAPSHOT_STORAGE_KEY);
+        const raw = stored?.[QUEUE_SNAPSHOT_STORAGE_KEY] as
+          | { tasks?: DownloadTask[]; queuePaused?: boolean }
+          | undefined;
+        if (raw && Array.isArray(raw.tasks)) {
+          downloadQueue.loadTasks(raw.tasks, Boolean(raw.queuePaused));
+        }
+      } catch {
+        // Ignore storage read errors on startup
+      }
+    })();
+  }
+  await queueHydratedPromise;
+}
+
 const downloadQueue = new DownloadQueueManager({
   getSettings: () => currentSettings,
   getPageContext: (pageKey) => pageContextByPageKey.get(pageKey),
   resolvePhotoUrl: (item) => resolveFullResPhotoUrl(item),
+  refreshMediaItem: (item) => refreshExpiredMediaItem(item),
   startDownload: startTrackedChromeDownload,
   cancelChromeDownload: async (downloadId) => {
     await chrome.downloads.cancel(downloadId);
@@ -322,6 +430,7 @@ const downloadQueue = new DownloadQueueManager({
   muxDashStreams: muxDashStreamsViaOffscreen,
   revokeObjectUrl: revokeOffscreenObjectUrl,
   onQueueUpdated: (tasks, queuePaused) => {
+    schedulePersistQueueSnapshot();
     broadcastMessage({
       type: 'QUEUE_UPDATED',
       tasks,
@@ -349,7 +458,534 @@ const downloadQueue = new DownloadQueueManager({
       summaries,
     });
   },
+  onGuardTriggered: (alert) => {
+    void handleGuardTriggered(alert);
+  },
 });
+
+async function pauseAllActiveScans(): Promise<void> {
+  for (const [tabId, tabState] of tabStates) {
+    if (tabState.scanStatus.state === 'scanning') {
+      tabState.scanStatus = {
+        ...tabState.scanStatus,
+        state: 'paused',
+        updatedAt: Date.now(),
+      };
+      broadcastMessage({ type: 'SCAN_STATUS_EVENT', status: tabState.scanStatus });
+      try {
+        void chrome.tabs.sendMessage(tabId, { type: 'CMD_PAUSE_SCAN' } satisfies RuntimeMessage).catch(() => {});
+      } catch {
+        // Ignore unreachable tab
+      }
+    }
+  }
+}
+
+async function handleGuardTriggered(
+  incoming: Omit<GuardAlert, 'id' | 'triggeredAt'> & { id?: string; triggeredAt?: number },
+): Promise<GuardAlert> {
+  const alert: GuardAlert = {
+    id: incoming.id || `guard_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    reason: incoming.reason,
+    platform: incoming.platform,
+    url: incoming.url,
+    statusCode: incoming.statusCode,
+    tabId: incoming.tabId,
+    triggeredAt: incoming.triggeredAt ?? Date.now(),
+    autoPaused: true,
+  };
+
+  guardAlert = alert;
+  await pauseAllActiveScans();
+  downloadQueue.pause();
+  if (batchJob.status === 'running') {
+    pauseBatchJob();
+  }
+  broadcastMessage({
+    type: 'GUARD_ALERT_UPDATED',
+    guardAlert,
+  });
+  return alert;
+}
+
+async function closeTabSafely(tabId?: number): Promise<void> {
+  if (typeof tabId !== 'number') return;
+  try {
+    await chrome.tabs.remove(tabId);
+  } catch {
+    // Tab may already be closed
+  }
+}
+
+function parseDateFilterBoundMs(dateStr: string | undefined, endOfDay: boolean): number | null {
+  if (!dateStr) return null;
+  const trimmed = dateStr.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) {
+    const parsed = Date.parse(trimmed);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  const date = endOfDay
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 23, 59, 59, 999)
+    : new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0);
+  const ts = date.getTime();
+  return Number.isNaN(ts) ? null : ts;
+}
+
+function filterBatchItems(
+  items: MediaItem[],
+  filter: ScanFilter,
+  downloadedSet: ReadonlySet<string>,
+): MediaItem[] {
+  const allowedTypes = filter.mediaTypes.length > 0 ? new Set(filter.mediaTypes) : null;
+  const fromMs = parseDateFilterBoundMs(filter.dateFrom, false);
+  const toMs = parseDateFilterBoundMs(filter.dateTo, true);
+  const minWidth = filter.minWidth && filter.minWidth > 0 ? filter.minWidth : 0;
+  const minHeight = filter.minHeight && filter.minHeight > 0 ? filter.minHeight : 0;
+  const minDurationSec =
+    filter.minDurationSec && filter.minDurationSec > 0 ? filter.minDurationSec : 0;
+
+  const matched: MediaItem[] = [];
+  for (const item of items) {
+    if (allowedTypes && !allowedTypes.has(item.type)) continue;
+    if (filter.skipDownloaded && (item.alreadyDownloaded || downloadedSet.has(item.id))) {
+      continue;
+    }
+    if (minWidth > 0 && item.width !== undefined && item.width < minWidth) continue;
+    if (minHeight > 0 && item.height !== undefined && item.height < minHeight) continue;
+    if (minDurationSec > 0 && item.durationSec !== undefined && item.durationSec < minDurationSec) {
+      continue;
+    }
+    const itemTs = item.createdAt ?? item.discoveredAt;
+    if (fromMs !== null && itemTs < fromMs) continue;
+    if (toMs !== null && itemTs > toMs) continue;
+
+    matched.push(item);
+    if (filter.maxItems && filter.maxItems > 0 && matched.length >= filter.maxItems) {
+      break;
+    }
+  }
+  return matched;
+}
+
+async function waitWhileBatchPaused(runToken: number): Promise<void> {
+  while (runToken === batchRunToken && batchJob.status === 'paused') {
+    await new Promise<void>((resolve) => {
+      batchResumeWaiters.push(resolve);
+    });
+  }
+}
+
+async function waitForTabLoadComplete(
+  tabId: number,
+  runToken: number,
+  timeoutMs = BATCH_TAB_LOAD_TIMEOUT_MS,
+): Promise<void> {
+  try {
+    const existing = await chrome.tabs.get(tabId);
+    if (existing?.status === 'complete') {
+      return;
+    }
+  } catch {
+    throw new Error(`Batch tab ${tabId} closed before loading.`);
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      clearTimeout(timer);
+      clearInterval(tokenPoll);
+    };
+
+    const finishOk = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const finishErr = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onUpdated = (updatedTabId: number, changeInfo: chrome.tabs.OnUpdatedInfo) => {
+      if (updatedTabId === tabId && changeInfo.status === 'complete') {
+        finishOk();
+      }
+    };
+
+    const onRemoved = (removedTabId: number) => {
+      if (removedTabId === tabId) {
+        finishErr(new Error(`Batch tab ${tabId} was closed.`));
+      }
+    };
+
+    const timer = setTimeout(() => {
+      // Allow scan attempt after timeout if tab still exists rather than failing prematurely
+      finishOk();
+    }, timeoutMs);
+
+    const tokenPoll = setInterval(() => {
+      if (runToken !== batchRunToken) {
+        finishErr(new Error('Batch job stopped.'));
+      }
+    }, 300);
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+  });
+}
+
+async function waitForBatchScanCompletion(
+  tabId: number,
+  runToken: number,
+  timeoutMs = BATCH_SCAN_TIMEOUT_MS,
+): Promise<ScanStatus> {
+  let activeElapsedMs = 0;
+  let lastTick = Date.now();
+
+  while (runToken === batchRunToken) {
+    const tabState = tabStates.get(tabId);
+    if (!tabState) {
+      throw new Error(`Batch tab ${tabId} was closed.`);
+    }
+
+    const state = tabState.scanStatus.state;
+    if (state === 'completed' || state === 'stopped' || state === 'error') {
+      return tabState.scanStatus;
+    }
+
+    const now = Date.now();
+    if (batchJob.status === 'running') {
+      activeElapsedMs += now - lastTick;
+    }
+    lastTick = now;
+
+    if (activeElapsedMs >= timeoutMs) {
+      try {
+        await forwardCommandToTab(tabId, { type: 'CMD_STOP_SCAN' });
+      } catch {
+        // Ignore stop errors on timeout
+      }
+      return tabStates.get(tabId)?.scanStatus ?? createIdleScanStatus(tabId);
+    }
+
+    await new Promise<void>((resolve) => {
+      const waiterTimer = setTimeout(() => {
+        if (batchScanWaiters.get(tabId) === onNotify) {
+          batchScanWaiters.delete(tabId);
+        }
+        resolve();
+      }, 450);
+      const onNotify = () => {
+        clearTimeout(waiterTimer);
+        resolve();
+      };
+      batchScanWaiters.set(tabId, onNotify);
+    });
+  }
+
+  throw new Error('Batch job stopped.');
+}
+
+async function runBatchJobLoop(runToken: number): Promise<void> {
+  for (let i = 0; i < batchJob.entries.length; i += 1) {
+    if (runToken !== batchRunToken) return;
+    await waitWhileBatchPaused(runToken);
+    if (runToken !== batchRunToken) return;
+
+    const entry = batchJob.entries[i];
+    if (!entry || entry.status !== 'pending') continue;
+
+    batchJob.currentIndex = i;
+    entry.status = 'scanning';
+    entry.startedAt = Date.now();
+    entry.error = undefined;
+    emitBatchJobUpdated();
+
+    let createdTabId: number | undefined;
+
+    try {
+      const tab = await chrome.tabs.create({ url: entry.url, active: false });
+      if (typeof tab?.id !== 'number') {
+        throw new Error('Failed to create background tab.');
+      }
+
+      createdTabId = tab.id;
+      batchActiveTabId = createdTabId;
+      entry.tabId = createdTabId;
+      emitBatchJobUpdated();
+
+      if (runToken !== batchRunToken) return;
+
+      await waitForTabLoadComplete(createdTabId, runToken);
+      if (runToken !== batchRunToken) return;
+
+      await waitWhileBatchPaused(runToken);
+      if (runToken !== batchRunToken) return;
+
+      await sleepMs(BATCH_HYDRATION_WAIT_MS);
+      if (runToken !== batchRunToken) return;
+      await waitWhileBatchPaused(runToken);
+      if (runToken !== batchRunToken) return;
+
+      const tabState = getOrCreateTabState(createdTabId);
+      if (!tabState.pageContext) {
+        try {
+          const liveTab = await chrome.tabs.get(createdTabId);
+          if (liveTab?.url) {
+            const detected = detectPageContext(liveTab.url, liveTab.title);
+            tabState.pageContext = { ...detected, tabId: createdTabId };
+            if (isSupportedPageContext(detected)) {
+              pageContextByPageKey.set(detected.pageKey, tabState.pageContext);
+            }
+          }
+        } catch {
+          // Ignore tab lookup failure
+        }
+      }
+
+      if (tabState.pageContext) {
+        entry.platform = tabState.pageContext.platform;
+        entry.pageKey = tabState.pageContext.pageKey;
+        entry.pageName = tabState.pageContext.pageName;
+        if (tabState.pageContext.pageKey) {
+          await syncDownloadedIdsToPageTabs(tabState.pageContext.pageKey);
+        }
+        emitBatchJobUpdated();
+      }
+
+      const scanFilter: ScanFilter = batchJob.filter
+        ? { ...batchJob.filter, mediaTypes: [...batchJob.filter.mediaTypes] }
+        : {
+            mediaTypes: ['photo', 'video', 'reel'],
+            skipDownloaded: currentSettings.skipDownloaded,
+          };
+
+      tabState.scanStatus = {
+        ...tabState.scanStatus,
+        state: 'scanning',
+        tabId: createdTabId,
+        pageKey: tabState.pageContext?.pageKey,
+        startedAt: Date.now(),
+        updatedAt: Date.now(),
+        error: undefined,
+      };
+      broadcastMessage({ type: 'SCAN_STATUS_EVENT', status: tabState.scanStatus });
+
+      try {
+        await forwardCommandToTab(createdTabId, {
+          type: 'CMD_START_SCAN',
+          filter: scanFilter,
+          settings: currentSettings,
+        });
+      } catch {
+        // Content script may still be initializing; wait briefly and retry once
+        await sleepMs(900);
+        if (runToken !== batchRunToken) return;
+        await forwardCommandToTab(createdTabId, {
+          type: 'CMD_START_SCAN',
+          filter: scanFilter,
+          settings: currentSettings,
+        });
+      }
+
+      const finalScanStatus = await waitForBatchScanCompletion(createdTabId, runToken);
+      if (runToken !== batchRunToken) return;
+
+      const liveTabState = tabStates.get(createdTabId);
+      const discovered = liveTabState?.items ?? [];
+      const resolvedPageKey = liveTabState?.pageContext?.pageKey ?? entry.pageKey;
+      const downloadedIds = resolvedPageKey ? await historyDb.getDownloadedIds(resolvedPageKey) : [];
+      const downloadedSet = new Set(downloadedIds);
+      const matchedItems = filterBatchItems(discovered, scanFilter, downloadedSet);
+
+      entry.discoveredCount = matchedItems.length;
+      if (batchJob.autoDownload && matchedItems.length > 0) {
+        const enqueued = downloadQueue.enqueue(matchedItems, liveTabState?.pageContext);
+        entry.enqueuedCount = enqueued.length;
+      } else {
+        entry.enqueuedCount = 0;
+      }
+
+      if (finalScanStatus.state === 'error') {
+        entry.status = 'failed';
+        entry.error = finalScanStatus.error || 'Scan failed';
+      } else {
+        entry.status = 'completed';
+      }
+      entry.completedAt = Date.now();
+    } catch (err) {
+      if (runToken !== batchRunToken) return;
+      entry.status = 'failed';
+      entry.error = err instanceof Error ? err.message : String(err);
+      entry.completedAt = Date.now();
+    } finally {
+      if (typeof createdTabId === 'number') {
+        batchScanWaiters.delete(createdTabId);
+        if (batchActiveTabId === createdTabId) {
+          batchActiveTabId = undefined;
+        }
+        await closeTabSafely(createdTabId);
+        entry.tabId = undefined;
+      }
+      if (runToken === batchRunToken) {
+        emitBatchJobUpdated();
+      }
+    }
+
+    if (i < batchJob.entries.length - 1 && runToken === batchRunToken) {
+      const delayMs = Math.max(0, currentSettings.downloadDelayMs || 0);
+      if (delayMs > 0) {
+        await sleepMs(delayMs);
+      }
+    }
+  }
+
+  if (runToken === batchRunToken) {
+    batchJob.status = 'completed';
+    batchJob.completedAt = Date.now();
+    emitBatchJobUpdated();
+  }
+}
+
+async function startBatchJob(
+  rawUrls: string[],
+  filter: ScanFilter,
+  autoDownload = true,
+): Promise<BatchJobState> {
+  const parsedUrls = parseBatchUrlsInput(rawUrls.join('\n'));
+  if (parsedUrls.length === 0) {
+    throw new Error('No valid Facebook or Instagram URLs provided.');
+  }
+
+  // Stop any prior batch loop and close leftover temporary tab
+  batchRunToken += 1;
+  const previousTabId = batchActiveTabId;
+  batchActiveTabId = undefined;
+  resolveBatchResumeWaiters();
+  if (typeof previousTabId === 'number') {
+    await closeTabSafely(previousTabId);
+  }
+
+  const now = Date.now();
+  const entries: BatchUrlEntry[] = parsedUrls.map((url, idx) => {
+    const detected = detectPageContext(url);
+    return {
+      id: `batch_${now}_${idx + 1}`,
+      url,
+      platform: isSupportedPageContext(detected) ? detected.platform : undefined,
+      pageKey: isSupportedPageContext(detected) ? detected.pageKey : undefined,
+      pageName: isSupportedPageContext(detected) ? detected.pageName : undefined,
+      status: 'pending',
+      discoveredCount: 0,
+    };
+  });
+
+  batchJob = {
+    status: 'running',
+    entries,
+    currentIndex: 0,
+    autoDownload,
+    filter: { ...filter, mediaTypes: [...filter.mediaTypes] },
+    startedAt: now,
+    updatedAt: now,
+  };
+
+  emitBatchJobUpdated();
+  const runToken = batchRunToken;
+  void runBatchJobLoop(runToken);
+  return cloneBatchJobState();
+}
+
+function pauseBatchJob(): BatchJobState {
+  if (batchJob.status !== 'running') {
+    return cloneBatchJobState();
+  }
+  batchJob.status = 'paused';
+  if (typeof batchActiveTabId === 'number') {
+    try {
+      void chrome.tabs
+        .sendMessage(batchActiveTabId, { type: 'CMD_PAUSE_SCAN' } satisfies RuntimeMessage)
+        .catch(() => {});
+    } catch {
+      // Ignore unreachable tab
+    }
+  }
+  emitBatchJobUpdated();
+  return cloneBatchJobState();
+}
+
+function resumeBatchJob(): BatchJobState {
+  if (batchJob.status !== 'paused') {
+    return cloneBatchJobState();
+  }
+  batchJob.status = 'running';
+  if (typeof batchActiveTabId === 'number') {
+    try {
+      void chrome.tabs
+        .sendMessage(batchActiveTabId, { type: 'CMD_RESUME_SCAN' } satisfies RuntimeMessage)
+        .catch(() => {});
+    } catch {
+      // Ignore unreachable tab
+    }
+  }
+  emitBatchJobUpdated();
+  resolveBatchResumeWaiters();
+  return cloneBatchJobState();
+}
+
+async function stopBatchJob(): Promise<BatchJobState> {
+  batchRunToken += 1;
+  const activeTabId = batchActiveTabId;
+  batchActiveTabId = undefined;
+
+  if (typeof activeTabId === 'number') {
+    try {
+      void chrome.tabs
+        .sendMessage(activeTabId, { type: 'CMD_STOP_SCAN' } satisfies RuntimeMessage)
+        .catch(() => {});
+    } catch {
+      // Ignore unreachable tab
+    }
+    notifyBatchScanWaiter(activeTabId);
+    await closeTabSafely(activeTabId);
+  }
+
+  const now = Date.now();
+  batchJob.entries = batchJob.entries.map((entry) =>
+    entry.status === 'pending' || entry.status === 'scanning'
+      ? { ...entry, status: 'cancelled', tabId: undefined, completedAt: now }
+      : entry,
+  );
+  if (batchJob.status === 'running' || batchJob.status === 'paused') {
+    batchJob.status = 'stopped';
+    batchJob.completedAt = now;
+  }
+
+  resolveBatchResumeWaiters();
+  emitBatchJobUpdated();
+  return cloneBatchJobState();
+}
+
+async function clearBatchJob(): Promise<BatchJobState> {
+  batchRunToken += 1;
+  const activeTabId = batchActiveTabId;
+  batchActiveTabId = undefined;
+  if (typeof activeTabId === 'number') {
+    notifyBatchScanWaiter(activeTabId);
+    await closeTabSafely(activeTabId);
+  }
+  batchJob = createEmptyBatchJobState();
+  resolveBatchResumeWaiters();
+  emitBatchJobUpdated();
+  return cloneBatchJobState();
+}
 
 function configureSidePanelBehavior(): void {
   try {
@@ -362,17 +998,21 @@ function configureSidePanelBehavior(): void {
 }
 
 configureSidePanelBehavior();
+void ensureQueueHydrated();
 
 chrome.runtime.onInstalled.addListener(() => {
   configureSidePanelBehavior();
+  void ensureQueueHydrated();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   configureSidePanelBehavior();
+  void ensureQueueHydrated();
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabStates.delete(tabId);
+  notifyBatchScanWaiter(tabId);
 });
 
 async function resolveTargetTabId(explicitTabId?: number, senderTabId?: number): Promise<number | undefined> {
@@ -387,7 +1027,7 @@ async function resolveTargetTabId(explicitTabId?: number, senderTabId?: number):
 }
 
 async function buildStateSnapshot(tabId?: number): Promise<ExtensionStateSnapshot> {
-  await ensureSettingsLoaded();
+  await ensureQueueHydrated();
 
   let pageContext: PageContext | null = null;
   let items: MediaItem[] = [];
@@ -435,6 +1075,8 @@ async function buildStateSnapshot(tabId?: number): Promise<ExtensionStateSnapsho
     queuePaused: downloadQueue.isPaused(),
     settings: currentSettings,
     downloadedIds,
+    guardAlert,
+    batchJob: cloneBatchJobState(),
   };
 }
 
@@ -453,7 +1095,7 @@ async function handleRuntimeMessage(
   message: RuntimeMessage,
   sender: chrome.runtime.MessageSender,
 ): Promise<RuntimeResponse<unknown> | void> {
-  await ensureSettingsLoaded();
+  await ensureQueueHydrated();
 
   switch (message.type) {
     case 'GET_STATE': {
@@ -638,9 +1280,63 @@ async function handleRuntimeMessage(
       if (typeof tabId === 'number') {
         const tabState = getOrCreateTabState(tabId);
         tabState.scanStatus = updatedStatus;
+        if (
+          updatedStatus.state === 'completed' ||
+          updatedStatus.state === 'stopped' ||
+          updatedStatus.state === 'error'
+        ) {
+          notifyBatchScanWaiter(tabId);
+        }
       }
       broadcastMessage({ type: 'SCAN_STATUS_EVENT', status: updatedStatus });
       return { ok: true };
+    }
+
+    case 'GUARD_TRIGGERED': {
+      const alert = await handleGuardTriggered({
+        reason: message.reason,
+        platform: message.platform,
+        statusCode: message.statusCode,
+        url: message.url,
+        tabId: message.tabId ?? sender.tab?.id,
+      });
+      return { ok: true, data: alert };
+    }
+
+    case 'DISMISS_GUARD_ALERT': {
+      guardAlert = null;
+      broadcastMessage({
+        type: 'GUARD_ALERT_UPDATED',
+        guardAlert: null,
+      });
+      return { ok: true };
+    }
+
+    case 'START_BATCH_URLS': {
+      const nextBatch = await startBatchJob(
+        message.urls,
+        message.filter,
+        message.autoDownload ?? true,
+      );
+      return { ok: true, data: nextBatch };
+    }
+
+    case 'PAUSE_BATCH_URLS': {
+      return { ok: true, data: pauseBatchJob() };
+    }
+
+    case 'RESUME_BATCH_URLS': {
+      return { ok: true, data: resumeBatchJob() };
+    }
+
+    case 'STOP_BATCH_URLS': {
+      const stopped = await stopBatchJob();
+      return { ok: true, data: stopped };
+    }
+
+    case 'CLEAR_BATCH_URLS': {
+      const cleared = await clearBatchJob();
+      return { ok: true, data: cleared };
     }
 
     case 'ENQUEUE_DOWNLOADS': {
@@ -798,6 +1494,8 @@ chrome.runtime.onMessage.addListener(
       message.type === 'SCAN_STATUS_EVENT' ||
       message.type === 'QUEUE_UPDATED' ||
       message.type === 'HISTORY_UPDATED' ||
+      message.type === 'GUARD_ALERT_UPDATED' ||
+      message.type === 'BATCH_JOB_UPDATED' ||
       message.type.startsWith('CMD_')
     ) {
       return;

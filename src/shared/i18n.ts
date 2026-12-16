@@ -15,8 +15,10 @@ export interface TranslationDictionary {
   openFacebookHint: string;
   currentPageLabel: string;
   tabTypePhotos: string;
+  tabTypeAlbums: string;
   tabTypeVideos: string;
   tabTypeReels: string;
+  tabTypeStories: string;
   tabTypePosts: string;
   tabTypeTagged: string;
   tabTypeProfile: string;
@@ -45,6 +47,7 @@ export interface TranslationDictionary {
   filterReels: string;
   hideDownloaded: string;
   searchPlaceholder: string;
+  minDurationLabel: string;
 
   // Selection & batch actions
   selectAll: string;
@@ -66,6 +69,7 @@ export interface TranslationDictionary {
   inlineQueued: string;
   inlineFailed: string;
   inlineOpenPanel: string;
+  inlineDownloadAllSlides: string;
 
   // Download Queue
   queueEmptyTitle: string;
@@ -128,6 +132,37 @@ export interface TranslationDictionary {
   errorScanFailed: string;
   errorDownloadFailed: string;
   errorMuxFailed: string;
+
+  // Guard alert banner
+  guardBannerTitle: string;
+  guardReasonRateLimit: string;
+  guardReasonCheckpoint: string;
+  guardReasonLoginWall: string;
+  guardCooldownHint: string;
+  guardDismiss: string;
+
+  // Multi-URL Batch scanning
+  batchTitle: string;
+  batchDesc: string;
+  batchInputPlaceholder: string;
+  batchAutoDownloadLabel: string;
+  batchValidUrlsCount: string;
+  batchStart: string;
+  batchPause: string;
+  batchResume: string;
+  batchStop: string;
+  batchClear: string;
+  batchStatusIdle: string;
+  batchStatusRunning: string;
+  batchStatusPaused: string;
+  batchStatusCompleted: string;
+  batchStatusStopped: string;
+  batchUrlPending: string;
+  batchUrlScanning: string;
+  batchUrlCompleted: string;
+  batchUrlFailed: string;
+  batchUrlCancelled: string;
+  batchEmptyUrlsError: string;
 }
 
 const en: TranslationDictionary = {
@@ -144,8 +179,10 @@ const en: TranslationDictionary = {
   openFacebookHint: 'Waiting for an active facebook.com or instagram.com tab...',
   currentPageLabel: 'Current page',
   tabTypePhotos: 'Photos',
+  tabTypeAlbums: 'Albums',
   tabTypeVideos: 'Videos',
   tabTypeReels: 'Reels',
+  tabTypeStories: 'Stories',
   tabTypePosts: 'Posts',
   tabTypeTagged: 'Tagged',
   tabTypeProfile: 'Profile',
@@ -173,6 +210,7 @@ const en: TranslationDictionary = {
   filterReels: 'Reels',
   hideDownloaded: 'Hide downloaded',
   searchPlaceholder: 'Filter by ID or caption...',
+  minDurationLabel: 'Min video duration (sec)',
 
   selectAll: 'Select all',
   deselectAll: 'Deselect',
@@ -193,6 +231,7 @@ const en: TranslationDictionary = {
   inlineQueued: 'Queued',
   inlineFailed: 'Retry',
   inlineOpenPanel: 'Bulk Panel',
+  inlineDownloadAllSlides: 'All ({count})',
 
   queueEmptyTitle: 'Download queue is empty',
   queueEmptyDesc: 'Select photos or videos in the Media tab or use inline buttons on Facebook / Instagram.',
@@ -254,6 +293,40 @@ const en: TranslationDictionary = {
   errorScanFailed: 'Could not communicate with the page tab. Try reloading the page.',
   errorDownloadFailed: 'Download failed',
   errorMuxFailed: 'HD video muxing failed',
+
+  guardBannerTitle: 'Protection Guard Triggered',
+  guardReasonRateLimit:
+    'Rate limit detected (HTTP 429). Scanning and downloads were paused to protect your account.',
+  guardReasonCheckpoint:
+    'Security checkpoint detected. Please verify your account in the browser before resuming.',
+  guardReasonLoginWall:
+    'Session expired or login required. Please sign in again and retry.',
+  guardCooldownHint: 'Wait a few minutes before resuming or switch to the Safe speed preset.',
+  guardDismiss: 'Dismiss',
+
+  batchTitle: 'Batch URLs',
+  batchDesc:
+    'Paste multiple Facebook or Instagram URLs (one per line) to scan and download sequentially.',
+  batchInputPlaceholder:
+    'https://www.facebook.com/page/photos\nhttps://www.instagram.com/username/',
+  batchAutoDownloadLabel: 'Auto-enqueue discovered media for download',
+  batchValidUrlsCount: '{count} valid URLs',
+  batchStart: 'Start Batch',
+  batchPause: 'Pause Batch',
+  batchResume: 'Resume Batch',
+  batchStop: 'Stop Batch',
+  batchClear: 'Clear Batch',
+  batchStatusIdle: 'Idle',
+  batchStatusRunning: 'Running ({current}/{total})',
+  batchStatusPaused: 'Paused',
+  batchStatusCompleted: 'Batch completed',
+  batchStatusStopped: 'Batch stopped',
+  batchUrlPending: 'Pending',
+  batchUrlScanning: 'Scanning',
+  batchUrlCompleted: 'Done ({count})',
+  batchUrlFailed: 'Failed',
+  batchUrlCancelled: 'Cancelled',
+  batchEmptyUrlsError: 'Enter at least one valid Facebook or Instagram URL.',
 };
 
 const vi: TranslationDictionary = {
@@ -270,8 +343,10 @@ const vi: TranslationDictionary = {
   openFacebookHint: 'Đang chờ tab facebook.com hoặc instagram.com hoạt động...',
   currentPageLabel: 'Trang hiện tại',
   tabTypePhotos: 'Ảnh',
+  tabTypeAlbums: 'Album',
   tabTypeVideos: 'Video',
   tabTypeReels: 'Reels',
+  tabTypeStories: 'Stories',
   tabTypePosts: 'Bài viết',
   tabTypeTagged: 'Gắn thẻ',
   tabTypeProfile: 'Trang cá nhân',
@@ -299,6 +374,7 @@ const vi: TranslationDictionary = {
   filterReels: 'Reels',
   hideDownloaded: 'Ẩn đã tải',
   searchPlaceholder: 'Lọc theo ID hoặc mô tả...',
+  minDurationLabel: 'Thời lượng video tối thiểu (giây)',
 
   selectAll: 'Chọn tất cả',
   deselectAll: 'Bỏ chọn',
@@ -319,6 +395,7 @@ const vi: TranslationDictionary = {
   inlineQueued: 'Đang chờ',
   inlineFailed: 'Thử lại',
   inlineOpenPanel: 'Mở bảng tải',
+  inlineDownloadAllSlides: 'Cả bài ({count})',
 
   queueEmptyTitle: 'Hàng đợi tải trống',
   queueEmptyDesc: 'Chọn ảnh hoặc video ở tab Media, hoặc bấm nút tải trực tiếp trên Facebook / Instagram.',
@@ -380,6 +457,40 @@ const vi: TranslationDictionary = {
   errorScanFailed: 'Không thể kết nối với tab trang web. Hãy thử tải lại trang.',
   errorDownloadFailed: 'Tải xuống thất bại',
   errorMuxFailed: 'Ghép video HD thất bại',
+
+  guardBannerTitle: 'Đã kích hoạt bảo vệ tài khoản',
+  guardReasonRateLimit:
+    'Phát hiện giới hạn tốc độ (HTTP 429). Đã tạm dừng quét và tải để bảo vệ tài khoản.',
+  guardReasonCheckpoint:
+    'Phát hiện yêu cầu xác minh (Checkpoint). Vui lòng xác minh trên trình duyệt trước khi tiếp tục.',
+  guardReasonLoginWall:
+    'Phiên đăng nhập đã hết hạn hoặc bị chặn. Vui lòng đăng nhập lại rồi thử lại.',
+  guardCooldownHint: 'Hãy đợi vài phút trước khi tiếp tục hoặc chuyển sang chế độ An toàn.',
+  guardDismiss: 'Đã hiểu',
+
+  batchTitle: 'Quét nhiều URL',
+  batchDesc:
+    'Dán nhiều link Facebook hoặc Instagram (mỗi dòng một URL) để quét và tải tuần tự.',
+  batchInputPlaceholder:
+    'https://www.facebook.com/page/photos\nhttps://www.instagram.com/username/',
+  batchAutoDownloadLabel: 'Tự động đưa media tìm được vào hàng đợi tải',
+  batchValidUrlsCount: '{count} URL hợp lệ',
+  batchStart: 'Bắt đầu quét lô',
+  batchPause: 'Tạm dừng lô',
+  batchResume: 'Tiếp tục lô',
+  batchStop: 'Dừng lô',
+  batchClear: 'Xóa danh sách',
+  batchStatusIdle: 'Chờ',
+  batchStatusRunning: 'Đang chạy ({current}/{total})',
+  batchStatusPaused: 'Đã tạm dừng',
+  batchStatusCompleted: 'Hoàn tất quét lô',
+  batchStatusStopped: 'Đã dừng quét lô',
+  batchUrlPending: 'Đang chờ',
+  batchUrlScanning: 'Đang quét',
+  batchUrlCompleted: 'Xong ({count})',
+  batchUrlFailed: 'Lỗi',
+  batchUrlCancelled: 'Đã hủy',
+  batchEmptyUrlsError: 'Vui lòng nhập ít nhất một URL Facebook hoặc Instagram hợp lệ.',
 };
 
 export type TranslationKey = keyof TranslationDictionary;

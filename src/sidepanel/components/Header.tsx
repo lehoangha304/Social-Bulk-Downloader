@@ -28,8 +28,10 @@ interface HeaderProps {
 
 const TAB_TYPE_KEY_MAP: Record<FacebookTabType, TranslationKey> = {
   photos: 'tabTypePhotos',
+  albums: 'tabTypeAlbums',
   videos: 'tabTypeVideos',
   reels: 'tabTypeReels',
+  stories: 'tabTypeStories',
   posts: 'tabTypePosts',
   tagged: 'tabTypeTagged',
   profile: 'tabTypeProfile',

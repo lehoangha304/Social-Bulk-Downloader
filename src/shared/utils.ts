@@ -238,7 +238,10 @@ export function isSupportedPageContext(ctx?: PageContext | null): ctx is PageCon
 function classifyTabSegment(segment?: string | null): FacebookTabType | null {
   if (!segment) return null;
   const lower = segment.toLowerCase();
-  if (lower.startsWith('photos') || lower === 'media' || lower === 'albums') {
+  if (lower === 'photos_albums' || lower === 'albums' || lower.endsWith('_albums')) {
+    return 'albums';
+  }
+  if (lower.startsWith('photos') || lower === 'media') {
     return 'photos';
   }
   if (lower.startsWith('videos') || lower === 'live_videos') {
@@ -247,12 +250,28 @@ function classifyTabSegment(segment?: string | null): FacebookTabType | null {
   if (lower.startsWith('reels')) {
     return 'reels';
   }
+  if (lower === 'stories' || lower === 'story') {
+    return 'stories';
+  }
   return null;
+}
+
+function classifyFacebookSubPath(
+  parts: string[],
+  startIndex: number,
+  sk: string | null,
+): FacebookTabType | null {
+  const seg = parts[startIndex]?.toLowerCase();
+  const nextSeg = parts[startIndex + 1]?.toLowerCase();
+  if (seg === 'media' && (nextSeg === 'set' || nextSeg === 'albums')) {
+    return 'albums';
+  }
+  return classifyTabSegment(parts[startIndex]) ?? classifyTabSegment(sk);
 }
 
 /**
  * Inspects a Facebook URL and document title to extract canonical `pageKey`, `pageName`,
- * and `tabType` (`photos` | `videos` | `reels` | `profile` | `page` | `group` | `unknown`).
+ * and `tabType` (`photos` | `albums` | `videos` | `reels` | `stories` | `profile` | `page` | `group` | `unknown`).
  */
 export function detectFacebookPageContext(
   urlString: string,
@@ -313,10 +332,17 @@ export function detectFacebookPageContext(
     tabType = classifyTabSegment(sk) ?? 'profile';
   } else if (first === 'groups' && parts[1]) {
     pageKey = `group_${parts[1]}`;
-    tabType = classifyTabSegment(parts[2]) ?? 'group';
+    tabType = classifyFacebookSubPath(parts, 2, sk) ?? 'group';
   } else if (first === 'pages' && parts[1]) {
     pageKey = parts[2] ? `${parts[1]}_${parts[2]}` : parts[1];
-    tabType = classifyTabSegment(parts[3]) ?? 'page';
+    tabType = classifyFacebookSubPath(parts, 3, sk) ?? 'page';
+  } else if (first === 'stories') {
+    pageKey = parts[1] ? `stories_${parts[1]}` : 'stories';
+    tabType = 'stories';
+  } else if (first === 'media' && (parts[1]?.toLowerCase() === 'set' || parts[1]?.toLowerCase() === 'albums')) {
+    const setParam = parsed.searchParams.get('set');
+    pageKey = setParam ? sanitizePathSegment(setParam, 'albums') : 'albums';
+    tabType = 'albums';
   } else if (first === 'reel' || first === 'reels') {
     pageKey = parts[1] ? `reel_${parts[1]}` : 'reels';
     tabType = 'reels';
@@ -329,7 +355,7 @@ export function detectFacebookPageContext(
     tabType = 'photos';
   } else if (parts.length > 0 && !RESERVED_FB_PATHS.has(first)) {
     pageKey = parts[0];
-    const subTab = classifyTabSegment(parts[1]) ?? classifyTabSegment(sk);
+    const subTab = classifyFacebookSubPath(parts, 1, sk);
     tabType = subTab ?? 'page';
   } else if (parts.length > 0) {
     pageKey = parts[0];
@@ -375,7 +401,7 @@ const RESERVED_IG_PATHS = new Set([
 
 /**
  * Inspects an Instagram URL and document title to extract canonical `pageKey`, `pageName`,
- * and `tabType` (`posts` | `reels` | `tagged` | `profile` | `unknown`).
+ * and `tabType` (`posts` | `reels` | `stories` | `tagged` | `profile` | `unknown`).
  */
 export function detectInstagramPageContext(
   urlString: string,
@@ -441,9 +467,15 @@ export function detectInstagramPageContext(
   } else if (first === 'p' && parts[1]) {
     pageKey = `ig_post_${parts[1]}`;
     tabType = 'posts';
-  } else if (first === 'stories' && parts[1]) {
-    pageKey = `ig_${parts[1]}`;
-    tabType = 'profile';
+  } else if (first === 'stories') {
+    if (parts[1]?.toLowerCase() === 'highlights' && parts[2]) {
+      pageKey = `ig_highlights_${parts[2]}`;
+    } else if (parts[1]) {
+      pageKey = `ig_${parts[1]}`;
+    } else {
+      pageKey = 'ig_stories';
+    }
+    tabType = 'stories';
   } else if (first === 'explore') {
     pageKey = 'ig_explore';
     tabType = 'unknown';
@@ -462,7 +494,11 @@ export function detectInstagramPageContext(
 
   const sanitizedKey = sanitizePathSegment(pageKey, 'ig_feed');
   const fallbackName =
-    parts[0] && !RESERVED_IG_PATHS.has(first) ? `@${parts[0]}` : sanitizedKey;
+    parts[0] && !RESERVED_IG_PATHS.has(first)
+      ? `@${parts[0]}`
+      : first === 'stories' && parts[1] && parts[1].toLowerCase() !== 'highlights'
+        ? `@${parts[1]}`
+        : sanitizedKey;
   const pageName =
     cleanedTitle && cleanedTitle.toLowerCase() !== 'instagram'
       ? cleanedTitle
@@ -551,6 +587,8 @@ export function mergeMediaItems(
       permalink: next.permalink || prev.permalink,
       shortcode: next.shortcode || prev.shortcode,
       slideIndex: next.slideIndex ?? prev.slideIndex,
+      albumName: next.albumName || prev.albumName,
+      isStory: prev.isStory || next.isStory ? true : (next.isStory ?? prev.isStory),
       caption: next.caption || prev.caption,
       authorName: next.authorName || prev.authorName,
       pageName: next.pageName || prev.pageName,
@@ -607,4 +645,60 @@ export function resolveDownloadPlan(
     mode: 'direct',
     directUrl: item.hdUrl || item.sdUrl || item.url,
   };
+}
+
+function isSupportedBatchHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === 'facebook.com' ||
+    host.endsWith('.facebook.com') ||
+    host === 'fb.com' ||
+    host.endsWith('.fb.com') ||
+    host === 'instagram.com' ||
+    host.endsWith('.instagram.com') ||
+    host === 'instagr.am' ||
+    host.endsWith('.instagr.am')
+  );
+}
+
+/**
+ * Extracts, validates, and deduplicates supported Facebook / Instagram URLs
+ * (`facebook.com`, `fb.com`, `instagram.com`, `instagr.am`) from multi-line text.
+ */
+export function parseBatchUrlsInput(raw: string): string[] {
+  if (!raw || !raw.trim()) return [];
+
+  const matches = raw.match(/https?:\/\/[^\s<>"'`]+/gi);
+  if (!matches) return [];
+
+  const seen = new Set<string>();
+  const results: string[] = [];
+
+  for (const match of matches) {
+    const cleaned = match.replace(/[.,;:!?)\]]+$/, '');
+    let parsed: URL;
+    try {
+      parsed = new URL(cleaned);
+    } catch {
+      continue;
+    }
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      continue;
+    }
+    if (!isSupportedBatchHostname(parsed.hostname)) {
+      continue;
+    }
+
+    const normalizedPath = parsed.pathname.replace(/\/+$/, '') || '/';
+    const dedupKey = `${parsed.protocol}//${parsed.hostname.toLowerCase()}${normalizedPath}${parsed.search}`;
+    if (seen.has(dedupKey)) {
+      continue;
+    }
+
+    seen.add(dedupKey);
+    results.push(cleaned);
+  }
+
+  return results;
 }

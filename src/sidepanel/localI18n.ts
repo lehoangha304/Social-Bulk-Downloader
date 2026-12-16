@@ -2,6 +2,7 @@ import type { LanguageCode } from '@shared/types';
 
 export interface LocalSidepanelStrings {
   tabScan: string;
+  tabBatch: string;
   tabQueue: string;
   tabSettings: string;
   openFacebookBtn: string;
@@ -56,10 +57,33 @@ export interface LocalSidepanelStrings {
   enqueuedSuccessToast: string;
   viewQueueBtn: string;
   viewOriginalTooltip: string;
+  minResolutionLabel: string;
+  filterAny: string;
+  minRes720: string;
+  minRes1080: string;
+  minDurationPresetLabel: string;
+  minDur5s: string;
+  minDur15s: string;
+  minDur30s: string;
+  sortLabel: string;
+  sortNewest: string;
+  sortDiscovered: string;
+  sortHighestRes: string;
+  sortLongestDuration: string;
+  batchTipTitle: string;
+  batchTipConfirmDownload: string;
+  batchFilterSummary: string;
+  batchMaxPerUrl: string;
+  batchSkipDownloadedShort: string;
+  batchEmptyListHint: string;
+  batchResultsHeading: string;
+  batchDiscoveredItems: string;
+  batchEnqueuedItems: string;
 }
 
 const en: LocalSidepanelStrings = {
   tabScan: 'Scan',
+  tabBatch: 'Batch',
   tabQueue: 'Queue',
   tabSettings: 'Settings',
   openFacebookBtn: 'Open Facebook',
@@ -115,10 +139,33 @@ const en: LocalSidepanelStrings = {
   enqueuedSuccessToast: 'Added {count} items to download queue',
   viewQueueBtn: 'View Queue',
   viewOriginalTooltip: 'Open original post',
+  minResolutionLabel: 'Min resolution',
+  filterAny: 'All',
+  minRes720: '≥ 720px',
+  minRes1080: '≥ 1080px',
+  minDurationPresetLabel: 'Min duration',
+  minDur5s: '≥ 5s',
+  minDur15s: '≥ 15s',
+  minDur30s: '≥ 30s',
+  sortLabel: 'Sort',
+  sortNewest: 'Newest',
+  sortDiscovered: 'Discovered',
+  sortHighestRes: 'Highest Resolution',
+  sortLongestDuration: 'Longest Duration',
+  batchTipTitle: 'Preparing to download {count} files',
+  batchTipConfirmDownload: "Download Now & Don't Remind Again",
+  batchFilterSummary: 'Active batch filters',
+  batchMaxPerUrl: 'Max {count}/URL',
+  batchSkipDownloadedShort: 'Skip saved',
+  batchEmptyListHint: 'Paste Facebook or Instagram URLs above and click Start Batch to scan sequentially.',
+  batchResultsHeading: 'URL Queue ({count})',
+  batchDiscoveredItems: '{count} found',
+  batchEnqueuedItems: '{count} queued',
 };
 
 const vi: LocalSidepanelStrings = {
   tabScan: 'Quét trang',
+  tabBatch: 'Quét lô',
   tabQueue: 'Hàng đợi',
   tabSettings: 'Cài đặt',
   openFacebookBtn: 'Mở Facebook',
@@ -174,6 +221,28 @@ const vi: LocalSidepanelStrings = {
   enqueuedSuccessToast: 'Đã thêm {count} mục vào hàng đợi',
   viewQueueBtn: 'Xem hàng đợi',
   viewOriginalTooltip: 'Mở bài viết gốc',
+  minResolutionLabel: 'Độ phân giải tối thiểu',
+  filterAny: 'Tất cả',
+  minRes720: '≥ 720px',
+  minRes1080: '≥ 1080px',
+  minDurationPresetLabel: 'Thời lượng tối thiểu',
+  minDur5s: '≥ 5s',
+  minDur15s: '≥ 15s',
+  minDur30s: '≥ 30s',
+  sortLabel: 'Sắp xếp',
+  sortNewest: 'Mới nhất',
+  sortDiscovered: 'Thứ tự quét',
+  sortHighestRes: 'Độ phân giải cao',
+  sortLongestDuration: 'Thời lượng dài nhất',
+  batchTipTitle: 'Chuẩn bị tải {count} tệp',
+  batchTipConfirmDownload: 'Tải ngay & Không nhắc lại',
+  batchFilterSummary: 'Bộ lọc quét lô',
+  batchMaxPerUrl: 'Tối đa {count}/URL',
+  batchSkipDownloadedShort: 'Bỏ qua đã tải',
+  batchEmptyListHint: 'Dán các URL Facebook hoặc Instagram ở trên rồi bấm Bắt đầu quét lô để quét tuần tự.',
+  batchResultsHeading: 'Danh sách URL ({count})',
+  batchDiscoveredItems: '{count} tìm thấy',
+  batchEnqueuedItems: '{count} vào hàng đợi',
 };
 
 const LOCAL_TRANSLATIONS: Record<LanguageCode, LocalSidepanelStrings> = { vi, en };

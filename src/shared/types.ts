@@ -4,8 +4,10 @@ export type MediaType = 'photo' | 'video' | 'reel';
 
 export type FacebookTabType =
   | 'photos'
+  | 'albums'
   | 'videos'
   | 'reels'
+  | 'stories'
   | 'posts'
   | 'tagged'
   | 'profile'
@@ -45,6 +47,8 @@ export interface MediaItem {
   permalink?: string;
   shortcode?: string;
   slideIndex?: number;
+  albumName?: string;
+  isStory?: boolean;
   caption?: string;
   authorName?: string;
   source: MediaSource;
@@ -69,6 +73,7 @@ export interface ScanFilter {
   skipDownloaded: boolean;
   minWidth?: number;
   minHeight?: number;
+  minDurationSec?: number;
   dateFrom?: string;
   dateTo?: string;
   maxItems?: number;
@@ -165,6 +170,59 @@ export interface PageHistorySummary {
   lastDownloadedAt: number;
 }
 
+export type GuardReason = 'rate_limit_429' | 'checkpoint' | 'login_wall';
+
+export interface GuardAlert {
+  id: string;
+  reason: GuardReason;
+  platform: Platform;
+  url: string;
+  statusCode?: number;
+  tabId?: number;
+  triggeredAt: number;
+  autoPaused?: boolean;
+}
+
+export type BatchUrlStatus =
+  | 'pending'
+  | 'scanning'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface BatchUrlEntry {
+  id: string;
+  url: string;
+  platform?: Platform;
+  pageKey?: string;
+  pageName?: string;
+  status: BatchUrlStatus;
+  tabId?: number;
+  discoveredCount: number;
+  enqueuedCount?: number;
+  error?: string;
+  startedAt?: number;
+  completedAt?: number;
+}
+
+export type BatchJobStatus =
+  | 'idle'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'stopped';
+
+export interface BatchJobState {
+  status: BatchJobStatus;
+  entries: BatchUrlEntry[];
+  currentIndex: number;
+  autoDownload: boolean;
+  filter?: ScanFilter;
+  startedAt?: number;
+  updatedAt: number;
+  completedAt?: number;
+}
+
 export const WINDOW_BRIDGE_CHANNEL = 'FB_BULK_DOWNLOADER_BRIDGE' as const;
 
 export type WindowBridgeMessage =
@@ -188,6 +246,14 @@ export type WindowBridgeMessage =
   | {
       channel: typeof WINDOW_BRIDGE_CHANNEL;
       type: 'REQUEST_REFRESH_CAPTURE';
+    }
+  | {
+      channel: typeof WINDOW_BRIDGE_CHANNEL;
+      type: 'GUARD_TRIGGERED';
+      reason: GuardReason;
+      platform: Platform;
+      statusCode?: number;
+      url: string;
     };
 
 export interface ExtensionStateSnapshot {
@@ -198,6 +264,8 @@ export interface ExtensionStateSnapshot {
   queuePaused: boolean;
   settings: ExtensionSettings;
   downloadedIds: string[];
+  guardAlert: GuardAlert | null;
+  batchJob: BatchJobState;
 }
 
 export type RuntimeMessage =
@@ -220,10 +288,24 @@ export type RuntimeMessage =
   | { type: 'GET_DOWNLOADED_IDS'; pageKey: string }
   | { type: 'CLEAR_HISTORY'; pageKey?: string }
   | { type: 'OPEN_SIDEPANEL' }
+  | { type: 'DISMISS_GUARD_ALERT' }
+  | { type: 'START_BATCH_URLS'; urls: string[]; filter: ScanFilter; autoDownload?: boolean }
+  | { type: 'PAUSE_BATCH_URLS' }
+  | { type: 'RESUME_BATCH_URLS' }
+  | { type: 'STOP_BATCH_URLS' }
+  | { type: 'CLEAR_BATCH_URLS' }
   // Content -> Background
   | { type: 'MEDIA_DISCOVERED'; items: MediaItem[]; pageContext: PageContext }
   | { type: 'PAGE_CONTEXT_CHANGED'; pageContext: PageContext }
   | { type: 'SCAN_STATUS_UPDATE'; status: ScanStatus }
+  | {
+      type: 'GUARD_TRIGGERED';
+      reason: GuardReason;
+      platform: Platform;
+      statusCode?: number;
+      url: string;
+      tabId?: number;
+    }
   // Background -> Content
   | { type: 'CMD_START_SCAN'; filter: ScanFilter; settings: ExtensionSettings }
   | { type: 'CMD_PAUSE_SCAN' }
@@ -261,7 +343,9 @@ export type RuntimeMessage =
   | { type: 'ITEMS_UPDATED'; pageKey: string; items: MediaItem[] }
   | { type: 'SCAN_STATUS_EVENT'; status: ScanStatus }
   | { type: 'QUEUE_UPDATED'; tasks: DownloadTask[]; queuePaused: boolean }
-  | { type: 'HISTORY_UPDATED'; summaries: PageHistorySummary[] };
+  | { type: 'HISTORY_UPDATED'; summaries: PageHistorySummary[] }
+  | { type: 'GUARD_ALERT_UPDATED'; guardAlert: GuardAlert | null }
+  | { type: 'BATCH_JOB_UPDATED'; batchJob: BatchJobState };
 
 export interface RuntimeResponse<T = unknown> {
   ok: boolean;

@@ -1,0 +1,167 @@
+{
+  "data": {
+    "album_node": {
+      "__typename": "Album",
+      "id": "900100100100",
+      "title": {
+        "text": "Coastal Architecture 2026"
+      },
+      "owner": {
+        "__typename": "Page",
+        "name": "Demo Studio"
+      },
+      "media": {
+        "edges": [
+          {
+            "node": {
+              "__typename": "Photo",
+              "id": "101001001001",
+              "creation_time": 1740000000,
+              "accessibility_caption": "Minimalist concrete pavilion by the ocean",
+              "image": {
+                "uri": "https://scontent.xx.fbcdn.net/v/t39.30808-6/s320x320/album_photo_1_thumb.jpg?_nc_cat=1&oh=demo1t",
+                "width": 320,
+                "height": 240
+              },
+              "photo_image": {
+                "uri": "https://scontent.xx.fbcdn.net/v/t39.30808-6/album_photo_1_full.jpg?_nc_cat=1&oh=demo1f",
+                "width": 1600,
+                "height": 1200
+              },
+              "viewer_image": {
+                "uri": "https://scontent.xx.fbcdn.net/v/t39.30808-6/album_photo_1_viewer.jpg?_nc_cat=1&oh=demo1v",
+                "width": 2048,
+                "height": 1536
+              }
+            }
+          },
+          {
+            "node": {
+              "__typename": "Photo",
+              "id": "101001001002",
+              "creation_time": 1740000120,
+              "album": {
+                "name": "Coastal Architecture 2026"
+              },
+              "image": {
+                "uri": "https://scontent.xx.fbcdn.net/v/t39.30808-6/p206x206/album_photo_2_thumb.jpg?_nc_cat=2&oh=demo2t",
+                "width": 206,
+                "height": 206
+              },
+              "photo_image": {
+                "uri": "https://scontent.xx.fbcdn.net/v/t39.30808-6/album_photo_2_full.jpg?_nc_cat=2&oh=demo2f",
+                "width": 1440,
+                "height": 1080
+              }
+            }
+          }
+        ]
+      }
+    },
+    "story_bucket_container": {
+      "__typename": "UnifiedStoryBucket",
+      "id": "bucket_demo_01",
+      "bucket_type": "PAGE_STORY",
+      "owner": {
+        "__typename": "Page",
+        "name": "Demo Studio"
+      },
+      "unified_stories": {
+        "edges": [
+          {
+            "node": {
+              "__typename": "Story",
+              "id": "story_node_1",
+              "creation_time": 1740050000,
+              "attachments": [
+                {
+                  "media": {
+                    "__typename": "Photo",
+                    "id": "202002002001",
+                    "photo_image": {
+                      "uri": "https://scontent.xx.fbcdn.net/v/t39.30808-6/story_photo_1.jpg?oh=storyp1",
+                      "width": 1080,
+                      "height": 1920
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "node": {
+              "__typename": "Story",
+              "id": "story_node_2",
+              "creation_time": 1740050300,
+              "attachments": [
+                {
+                  "media": {
+                    "__typename": "Video",
+                    "id": "202002002002",
+                    "playable_duration_in_ms": 14800,
+                    "permalink_url": "https://www.facebook.com/stories/900100100100/202002002002/",
+                    "videoDeliveryLegacyFields": {
+                      "browser_native_hd_url": "https://video.xx.fbcdn.net/v/t42.1790-2/story_video_hd.mp4?oh=svhd",
+                      "browser_native_sd_url": "https://video.xx.fbcdn.net/v/t42.1790-2/story_video_sd.mp4?oh=svsd"
+                    },
+                    "preferred_thumbnail": {
+                      "image": {
+                        "uri": "https://scontent.xx.fbcdn.net/v/t15.5256-10/story_video_poster.jpg?oh=svp"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "reel_node": {
+      "__typename": "Video",
+      "id": "303003003001",
+      "publish_time": 1740060000,
+      "playable_duration_in_ms": 22500,
+      "permalink_url": "https://www.facebook.com/reel/303003003001/",
+      "creation_story": {
+        "short_form_video_context": {
+          "playback_video": {
+            "id": "303003003001"
+          }
+        },
+        "actors": [
+          {
+            "name": "Demo Studio"
+          }
+        ],
+        "message": {
+          "text": "Sunset drone flyover"
+        }
+      },
+      "videoDeliveryResponseFragment": {
+        "videoDeliveryResponseResult": {
+          "progressive_urls": [
+            {
+              "progressive_url": "https://video.xx.fbcdn.net/v/t42.1790-2/reel_sd.mp4?oh=rsd",
+              "metadata": {
+                "quality": "SD",
+                "width": 540,
+                "height": 960
+              }
+            }
+          ],
+          "dash_manifests": [
+            {
+              "manifest_xml": "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"><Period><AdaptationSet contentType=\"video\" mimeType=\"video/mp4\"><Representation id=\"v1\" codecs=\"avc1.64002a\" width=\"1080\" height=\"1920\" bandwidth=\"2800000\"><BaseURL>https://video.xx.fbcdn.net/v/t42.1790-2/reel_1080_video.mp4?oh=rv&amp;oe=1</BaseURL></Representation></AdaptationSet><AdaptationSet contentType=\"audio\" mimeType=\"audio/mp4\"><Representation id=\"a1\" codecs=\"mp4a.40.2\" bandwidth=\"128000\"><BaseURL>https://video.xx.fbcdn.net/v/t42.1790-2/reel_audio.mp4?oh=ra&amp;oe=1</BaseURL></Representation></AdaptationSet></Period></MPD>"
+            }
+          ]
+        }
+      },
+      "preferred_thumbnail": {
+        "image": {
+          "uri": "https://scontent.xx.fbcdn.net/v/t15.5256-10/reel_poster.jpg?oh=rp"
+        }
+      }
+    }
+  }
+}
