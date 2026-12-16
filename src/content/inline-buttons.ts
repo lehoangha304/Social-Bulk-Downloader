@@ -124,8 +124,8 @@ function ensureInlineStyles(): void {
       gap: 6px;
       padding: 6px 11px;
       border-radius: 9999px;
-      border: 1px solid rgba(255, 255, 255, 0.24);
-      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(134, 239, 172, 0.55);
+      background: rgba(22, 163, 74, 0.90);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
       color: #f8fafc;
@@ -141,8 +141,8 @@ function ensureInlineStyles(): void {
       pointer-events: auto;
     }
     .${BUTTON_CLASS}:hover {
-      background: rgba(37, 99, 235, 0.92);
-      border-color: rgba(147, 197, 253, 0.65);
+      background: rgba(21, 128, 61, 0.96);
+      border-color: rgba(187, 247, 208, 0.75);
       transform: translateY(-1px);
     }
     .${BUTTON_CLASS}:active {
@@ -168,8 +168,6 @@ function ensureInlineStyles(): void {
       top: 12px;
       right: 122px;
       padding: 6px 9px;
-      background: rgba(15, 23, 42, 0.86);
-      border-color: rgba(244, 63, 94, 0.45);
     }
     .${BUTTON_CLASS}[data-variant="audio"][data-audio-anchor="photo"],
     .${BUTTON_CLASS}[${AUDIO_ATTR}="1"][data-audio-anchor="photo"] {
@@ -177,18 +175,13 @@ function ensureInlineStyles(): void {
       bottom: 16px;
       right: 122px;
     }
-    .${BUTTON_CLASS}[data-variant="audio"]:hover,
-    .${BUTTON_CLASS}[${AUDIO_ATTR}="1"]:hover {
-      background: rgba(225, 29, 72, 0.92);
-      border-color: rgba(253, 164, 175, 0.7);
-    }
     .${BUTTON_CLASS}[data-state="busy"] {
       background: rgba(37, 99, 235, 0.9);
       cursor: wait;
     }
     .${BUTTON_CLASS}[data-state="done"] {
-      background: rgba(22, 163, 74, 0.92);
-      border-color: rgba(134, 239, 172, 0.6);
+      background: rgba(5, 150, 105, 0.96);
+      border-color: rgba(167, 243, 208, 0.85);
     }
     .${BUTTON_CLASS}[data-state="error"] {
       background: rgba(220, 38, 38, 0.92);
