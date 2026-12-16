@@ -16,8 +16,13 @@ import {
   isInstagramHostname,
   parseInstagramHydrationScripts,
 } from './ig-parser';
+import {
+  extractTikTokMediaFromPayload,
+  isTikTokHostname,
+  parseTikTokHydrationScripts,
+} from './tt-parser';
 
-const INTERCEPTOR_VERSION = '1.2.0';
+const INTERCEPTOR_VERSION = '1.3.0';
 const GUARD_FLAG = '__FB_BULK_DOWNLOADER_INTERCEPTOR_ACTIVE__';
 const BATCH_FLUSH_DELAY_MS = 120;
 const MAX_BATCH_SIZE = 30;
@@ -28,6 +33,17 @@ interface XhrMeta {
   method: string;
   url: string;
 }
+
+const TIKTOK_API_PATH_MARKERS = [
+  '/api/post/item_list',
+  '/api/recommend/item_list',
+  '/api/item/detail',
+  '/api/user/post',
+  '/api/favorite/item_list',
+  '/api/repost/item_list',
+  '/api/search/item',
+  '/api/user/detail',
+];
 
 export function isTargetApiUrl(rawUrl: string | undefined | null): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
@@ -43,7 +59,8 @@ export function isTargetApiUrl(rawUrl: string | undefined | null): boolean {
       path.startsWith('/api/v1/clips/') ||
       path.startsWith('/api/v1/media/') ||
       path.startsWith('/api/v1/tags/') ||
-      path.startsWith('/api/v1/users/')
+      path.startsWith('/api/v1/users/') ||
+      TIKTOK_API_PATH_MARKERS.some((marker) => path.includes(marker))
     );
   } catch {
     const lower = rawUrl.toLowerCase();
@@ -53,13 +70,16 @@ export function isTargetApiUrl(rawUrl: string | undefined | null): boolean {
       lower.includes('/api/v1/feed/reels_media') ||
       lower.includes('/api/v1/feed/') ||
       lower.includes('/api/v1/clips/') ||
-      lower.includes('/api/v1/media/')
+      lower.includes('/api/v1/media/') ||
+      TIKTOK_API_PATH_MARKERS.some((marker) => lower.includes(marker))
     );
   }
 }
 
 export function getPlatformFromHostname(hostname: string): Platform {
-  return isInstagramHostname(hostname) ? 'instagram' : 'facebook';
+  if (isInstagramHostname(hostname)) return 'instagram';
+  if (isTikTokHostname(hostname)) return 'tiktok';
+  return 'facebook';
 }
 
 export function detectGuardReasonFromPathname(pathname: string): GuardReason | null {
@@ -68,8 +88,29 @@ export function detectGuardReasonFromPathname(pathname: string): GuardReason | n
   if (/\/checkpoint(?:\/|$)/i.test(lower)) {
     return 'checkpoint';
   }
-  if (/\/accounts\/login(?:\/|$)/i.test(lower) || /\/login\.php(?:$|\/)/i.test(lower)) {
+  if (/\/verify(?:\/|$)/i.test(lower) || lower.includes('verifycenter')) {
+    return 'captcha';
+  }
+  if (
+    /\/accounts\/login(?:\/|$)/i.test(lower) ||
+    /\/login\.php(?:$|\/)/i.test(lower) ||
+    /^\/login(?:\/|$)/i.test(lower)
+  ) {
     return 'login_wall';
+  }
+  return null;
+}
+
+export function detectDomCaptchaGuard(
+  doc: Document | undefined | null = typeof document !== 'undefined' ? document : undefined,
+): GuardReason | null {
+  if (!doc || typeof doc.querySelector !== 'function') return null;
+  if (
+    doc.querySelector(
+      '#captcha-verify-container-main-page, [id*="captcha-verify"], [class*="captcha_verify_container"]',
+    )
+  ) {
+    return 'captcha';
   }
   return null;
 }
@@ -92,25 +133,30 @@ export function detectGuardReason(
   responseUrl: string | undefined | null,
   locationPathname: string,
   baseHref?: string,
+  doc: Document | undefined | null = typeof document !== 'undefined' ? document : undefined,
 ): GuardReason | null {
   if (statusCode === 429) {
     return 'rate_limit_429';
   }
   return (
     detectGuardReasonFromUrl(responseUrl, baseHref) ??
-    detectGuardReasonFromPathname(locationPathname)
+    detectGuardReasonFromPathname(locationPathname) ??
+    detectDomCaptchaGuard(doc)
   );
 }
 
 function extractByPlatform(payload: unknown, pageUrl: string, discoveredAt: number): MediaItem[] {
-  let isIg = false;
+  let hostname = '';
   try {
-    isIg = isInstagramHostname(new URL(pageUrl).hostname);
+    hostname = new URL(pageUrl).hostname;
   } catch {
-    isIg = isInstagramHostname(window.location.hostname);
+    hostname = window.location.hostname;
   }
-  if (isIg) {
+  if (isInstagramHostname(hostname)) {
     return extractInstagramMediaFromPayload(payload, { pageUrl, discoveredAt });
+  }
+  if (isTikTokHostname(hostname)) {
+    return extractTikTokMediaFromPayload(payload, { pageUrl, discoveredAt });
   }
   return extractMediaFromPayload(payload, { pageUrl, discoveredAt }).map((item) => ({
     ...item,
@@ -132,6 +178,7 @@ function buildItemFingerprint(item: MediaItem): string {
     item.id,
     item.hdUrl || '',
     item.url || '',
+    item.hevcUrl || '',
     item.dashVideoUrl || '',
     item.dashAudioUrl || '',
     item.needsMux ? '1' : '0',
@@ -178,7 +225,9 @@ function buildItemFingerprint(item: MediaItem): string {
   }
 
   function checkLocationGuard(): void {
-    const reason = detectGuardReasonFromPathname(window.location.pathname);
+    const reason =
+      detectGuardReasonFromPathname(window.location.pathname) ??
+      detectDomCaptchaGuard(document);
     emitGuardIfNeeded(reason, window.location.href);
   }
 
@@ -281,14 +330,18 @@ function buildItemFingerprint(item: MediaItem): string {
 
   function scanHydration(forceEmit = false): void {
     try {
+      checkLocationGuard();
       const currentUrl = window.location.href;
-      const isIg = isInstagramHostname(window.location.hostname);
-      const items = isIg
-        ? parseInstagramHydrationScripts(document, currentUrl, Date.now())
-        : parseHydrationScripts(document, currentUrl, Date.now()).map((item) => ({
-            ...item,
-            platform: item.platform ?? ('facebook' as const),
-          }));
+      const host = window.location.hostname;
+      const now = Date.now();
+      const items = isInstagramHostname(host)
+        ? parseInstagramHydrationScripts(document, currentUrl, now)
+        : isTikTokHostname(host)
+          ? parseTikTokHydrationScripts(document, currentUrl, now)
+          : parseHydrationScripts(document, currentUrl, now).map((item) => ({
+              ...item,
+              platform: item.platform ?? ('facebook' as const),
+            }));
       if (items.length > 0) {
         enqueueCapturedItems(items, currentUrl, forceEmit);
       }
@@ -449,6 +502,18 @@ function buildItemFingerprint(item: MediaItem): string {
   }
 
   window.addEventListener('popstate', handleRouteChange);
+
+  let lastScrollGuardCheckAt = 0;
+  window.addEventListener(
+    'scroll',
+    () => {
+      const now = Date.now();
+      if (now - lastScrollGuardCheckAt < 1000) return;
+      lastScrollGuardCheckAt = now;
+      checkLocationGuard();
+    },
+    { passive: true },
+  );
 
   // 4. Listen for Content Script bridge requests
   window.addEventListener('message', (event: MessageEvent) => {

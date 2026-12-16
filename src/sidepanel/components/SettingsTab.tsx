@@ -19,6 +19,7 @@ import type {
   PageContext,
   PageHistorySummary,
   SpeedPreset,
+  TikTokCodecPreference,
   VideoQualityMode,
 } from '@shared/types';
 import {
@@ -286,6 +287,50 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           })}
         </div>
 
+        {/* TikTok Video Codec */}
+        <div className="mt-2.5 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+          <div className="mb-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+            {t(language, 'tiktokCodecLabel')}
+          </div>
+          <div className="space-y-1.5">
+            {(
+              [
+                {
+                  id: 'h264_first' as TikTokCodecPreference,
+                  title: t(language, 'tiktokCodecH264'),
+                  desc: t(language, 'tiktokCodecH264Desc'),
+                },
+                {
+                  id: 'highest_bitrate' as TikTokCodecPreference,
+                  title: t(language, 'tiktokCodecHighest'),
+                  desc: t(language, 'tiktokCodecHighestDesc'),
+                },
+              ] as const
+            ).map((codec) => {
+              const active = (settings.tiktokCodecPreference ?? 'h264_first') === codec.id;
+              return (
+                <button
+                  key={codec.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ tiktokCodecPreference: codec.id })}
+                  className={`w-full rounded-lg border px-2.5 py-2 text-left transition ${
+                    active
+                      ? 'border-cyan-500 bg-cyan-50/70 dark:border-cyan-500/70 dark:bg-cyan-950/30'
+                      : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100/70 dark:border-slate-800 dark:bg-slate-800/40 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    {codec.title}
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                    {codec.desc}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Skip downloaded default toggle */}
         <label className="mt-2.5 flex cursor-pointer items-start justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
           <div>
@@ -491,6 +536,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     <span className="rounded bg-white px-1.5 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700">
                       {uiText(language, 'reelsCountLabel', { count: summary.reelCount })}
                     </span>
+                    {(summary.audioCount ?? 0) > 0 && (
+                      <span className="rounded bg-white px-1.5 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:ring-slate-700">
+                        {uiText(language, 'audioCountLabel', { count: summary.audioCount ?? 0 })}
+                      </span>
+                    )}
                   </div>
 
                   <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">

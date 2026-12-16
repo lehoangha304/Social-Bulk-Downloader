@@ -22,6 +22,11 @@ import {
   isInstagramHostname,
   parseInstagramHydrationScripts,
 } from '../injected/ig-parser';
+import {
+  extractTikTokMediaFromPayload,
+  isTikTokHostname,
+  parseTikTokHydrationScripts,
+} from '../injected/tt-parser';
 
 export const MAX_DOWNLOAD_RETRIES = 2;
 
@@ -43,10 +48,15 @@ export function shouldResolveFullResPhoto(item: MediaItem): boolean {
   if (item.type !== 'photo') {
     return false;
   }
-  if (item.platform === 'instagram') {
+  if (item.platform === 'instagram' || item.platform === 'tiktok') {
     return false;
   }
-  if (item.permalink && /^https?:\/\/(?:[^/]+\.)?(?:instagram\.com|instagr\.am)\//i.test(item.permalink)) {
+  if (
+    item.permalink &&
+    /^https?:\/\/(?:[^/]+\.)?(?:instagram\.com|instagr\.am|tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com)\//i.test(
+      item.permalink,
+    )
+  ) {
     return false;
   }
   const candidate = item.hdUrl || item.url;
@@ -222,7 +232,11 @@ async function resolveFullResPhotoUrlInternal(
   }
   if (
     item.platform === 'instagram' ||
-    (item.permalink && /^https?:\/\/(?:[^/]+\.)?(?:instagram\.com|instagr\.am)\//i.test(item.permalink))
+    item.platform === 'tiktok' ||
+    (item.permalink &&
+      /^https?:\/\/(?:[^/]+\.)?(?:instagram\.com|instagr\.am|tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com)\//i.test(
+        item.permalink,
+      ))
   ) {
     return fallbackUrl;
   }
@@ -280,9 +294,22 @@ function inferItemPlatform(item: MediaItem): Platform {
     try {
       const host = new URL(item.permalink).hostname.toLowerCase();
       if (isInstagramHostname(host)) return 'instagram';
+      if (isTikTokHostname(host)) return 'tiktok';
     } catch {
       // Ignore invalid URL
     }
+    if (/tiktok\.com|tiktokcdn/i.test(item.permalink)) {
+      return 'tiktok';
+    }
+  }
+  if (item.url && /tiktok\.com|tiktokcdn/i.test(item.url)) {
+    return 'tiktok';
+  }
+  if (item.hdUrl && /tiktok\.com|tiktokcdn/i.test(item.hdUrl)) {
+    return 'tiktok';
+  }
+  if (item.type === 'audio') {
+    return 'tiktok';
   }
   if (item.shortcode && (!item.permalink || !/facebook\.com|fb\.com/i.test(item.permalink))) {
     return 'instagram';
@@ -316,13 +343,28 @@ function detectGuardFromResponse(
   if (response.status === 429) {
     return createGuardAlert('rate_limit_429', platform, finalUrl, 429);
   }
+  if (/\/verify(?:\/|\b)|verifycenter/i.test(finalUrl)) {
+    return createGuardAlert('captcha', platform, finalUrl, response.status || undefined);
+  }
   if (/\/checkpoint\b|\/challenge\b/i.test(finalUrl)) {
     return createGuardAlert('checkpoint', platform, finalUrl, response.status || undefined);
   }
-  if (/\/accounts\/login\b|\/login\.php\b|facebook\.com\/login\b/i.test(finalUrl)) {
+  if (
+    /\/accounts\/login\b|\/login\.php\b|facebook\.com\/login\b|tiktok\.com\/login\b/i.test(
+      finalUrl,
+    ) ||
+    (platform === 'tiktok' && /\/login(?:\b|\/|\?)/i.test(finalUrl))
+  ) {
     return createGuardAlert('login_wall', platform, finalUrl, response.status || undefined);
   }
   return null;
+}
+
+function detectTikTokCaptchaInHtml(html: string): boolean {
+  if (!html) return false;
+  return /id=["'][^"']*captcha-verify[^"']*["']|class=["'][^"']*captcha_verify_container[^"']*["']|verifycenter/i.test(
+    html,
+  );
 }
 
 function extractJsonScriptPayloadsFromHtml(html: string): unknown[] {
@@ -334,7 +376,9 @@ function extractJsonScriptPayloadsFromHtml(html: string): unknown[] {
   while ((match = SCRIPT_TAG_RE.exec(html)) !== null) {
     const attrs = match[1] ?? '';
     const isJsonScript =
-      /\btype\s*=\s*["']application\/json["']/i.test(attrs) || /\bdata-sjs\b/i.test(attrs);
+      /\btype\s*=\s*["']application\/json["']/i.test(attrs) ||
+      /\bdata-sjs\b/i.test(attrs) ||
+      /\bid\s*=\s*["'](?:__UNIVERSAL_DATA_FOR_REHYDRATION__|SIGI_STATE)["']/i.test(attrs);
     if (!isJsonScript) continue;
     const raw = match[2]?.trim() ?? '';
     if (raw.length < 20) continue;
@@ -395,29 +439,49 @@ function mergeRefreshedMediaItem(original: MediaItem, fresh: MediaItem): MediaIt
     };
   }
 
+  if (original.type === 'audio') {
+    const nextUrl = fresh.hdUrl || fresh.url;
+    if (!nextUrl) return null;
+    return {
+      ...original,
+      url: nextUrl,
+      hdUrl: fresh.hdUrl || nextUrl,
+      thumbnailUrl: fresh.thumbnailUrl || original.thumbnailUrl,
+      musicTitle: fresh.musicTitle || original.musicTitle,
+      musicAuthor: fresh.musicAuthor || original.musicAuthor,
+    };
+  }
+
   const hasFreshVideo = Boolean(
-    fresh.hdUrl || fresh.sdUrl || fresh.url || (fresh.dashVideoUrl && fresh.dashAudioUrl),
+    fresh.hdUrl ||
+      fresh.hevcUrl ||
+      fresh.sdUrl ||
+      fresh.url ||
+      (fresh.dashVideoUrl && fresh.dashAudioUrl),
   );
   if (!hasFreshVideo) return null;
 
   return {
     ...original,
-    url: fresh.hdUrl || fresh.url || fresh.sdUrl || original.url,
+    url: fresh.hdUrl || fresh.url || fresh.hevcUrl || fresh.sdUrl || original.url,
     hdUrl: fresh.hdUrl,
     sdUrl: fresh.sdUrl,
+    hevcUrl: fresh.hevcUrl,
     dashVideoUrl: fresh.dashVideoUrl,
     dashAudioUrl: fresh.dashAudioUrl,
     needsMux: Boolean(
       fresh.needsMux || (fresh.dashVideoUrl && fresh.dashAudioUrl && !fresh.hdUrl),
     ),
     thumbnailUrl: fresh.thumbnailUrl || original.thumbnailUrl,
+    musicTitle: fresh.musicTitle || original.musicTitle,
+    musicAuthor: fresh.musicAuthor || original.musicAuthor,
   };
 }
 
 /**
- * Refreshes an expired Facebook or Instagram MediaItem by re-fetching its permalink
+ * Refreshes an expired Facebook, Instagram, or TikTok MediaItem by re-fetching its permalink
  * with credentials and extracting fresh CDN URLs from SSR hydration JSON.
- * Throws `GuardDetectedError` if HTTP 429, checkpoint, or login wall is encountered.
+ * Throws `GuardDetectedError` if HTTP 429, checkpoint, login wall, or CAPTCHA is encountered.
  */
 export async function refreshExpiredMediaItem(
   item: MediaItem,
@@ -510,7 +574,93 @@ export async function refreshExpiredMediaItem(
     }
   }
 
-  // 3. Instagram photo / video / reel / carousel slide
+  // 3. TikTok video / photo / audio
+  if (platform === 'tiktok') {
+    const isTikTokPermalink = Boolean(
+      item.permalink &&
+        (() => {
+          try {
+            return isTikTokHostname(new URL(item.permalink).hostname);
+          } catch {
+            return false;
+          }
+        })(),
+    );
+    const targetUrl = isTikTokPermalink
+      ? item.permalink!
+      : item.shortcode
+        ? `https://www.tiktok.com/@_/video/${encodeURIComponent(item.shortcode)}`
+        : null;
+
+    if (!targetUrl) {
+      return null;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
+    try {
+      const response = await fetchImpl(targetUrl, {
+        credentials: 'include',
+        signal: controller.signal,
+      });
+
+      const guard = detectGuardFromResponse(response, targetUrl, 'tiktok');
+      if (guard) {
+        throw new GuardDetectedError(guard);
+      }
+      if (!response.ok) {
+        return null;
+      }
+
+      const html = await response.text();
+      let extracted: MediaItem[] = [];
+
+      if (typeof DOMParser !== 'undefined') {
+        try {
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          extracted = parseTikTokHydrationScripts(doc, targetUrl);
+        } catch {
+          extracted = [];
+        }
+      }
+
+      if (extracted.length === 0) {
+        const payloads = extractJsonScriptPayloadsFromHtml(html);
+        const ctx = detectPageContext(targetUrl);
+        for (const payload of payloads) {
+          extracted.push(
+            ...extractTikTokMediaFromPayload(payload, {
+              pageUrl: targetUrl,
+              pageKey: item.pageKey || ctx.pageKey,
+              pageName: item.pageName || ctx.pageName,
+            }),
+          );
+        }
+      }
+
+      if (extracted.length === 0 && detectTikTokCaptchaInHtml(html)) {
+        const finalUrl = response.url || targetUrl;
+        throw new GuardDetectedError(
+          createGuardAlert('captcha', 'tiktok', finalUrl, response.status || undefined),
+        );
+      }
+
+      const matched = pickRefreshedMatch(extracted, item);
+      if (!matched) {
+        return null;
+      }
+      return mergeRefreshedMediaItem(item, matched);
+    } catch (err) {
+      if (err instanceof GuardDetectedError) {
+        throw err;
+      }
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 4. Instagram photo / video / reel / carousel slide
   const targetUrl =
     item.permalink && /^https?:\/\/(?:[^/]+\.)?(?:instagram\.com|instagr\.am)\//i.test(item.permalink)
       ? item.permalink
@@ -622,7 +772,7 @@ const defaultSleep = (ms: number) =>
 const EXPIRED_URL_ERROR_RE =
   /(?:^|[^0-9])(403|410)(?:[^0-9]|$)|FORBIDDEN|EXPIRED|SERVER_FORBIDDEN|SERVER_BAD_CONTENT/i;
 const GUARD_ERROR_RE =
-  /(?:^|[^0-9])429(?:[^0-9]|$)|TOO_MANY_REQUESTS|RATE_LIMIT|CHECKPOINT|LOGIN_WALL/i;
+  /(?:^|[^0-9])429(?:[^0-9]|$)|TOO_MANY_REQUESTS|RATE_LIMIT|CHECKPOINT|LOGIN_WALL|CAPTCHA/i;
 
 function isUserCancelledError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -643,7 +793,9 @@ function buildGuardAlertFromError(item: MediaItem, url: string, err: unknown): G
   const msg = err instanceof Error ? err.message : String(err);
   let reason: GuardReason = 'rate_limit_429';
   let statusCode: number | undefined;
-  if (/CHECKPOINT/i.test(msg)) {
+  if (/CAPTCHA/i.test(msg)) {
+    reason = 'captcha';
+  } else if (/CHECKPOINT/i.test(msg)) {
     reason = 'checkpoint';
   } else if (/LOGIN_WALL/i.test(msg)) {
     reason = 'login_wall';
@@ -943,7 +1095,11 @@ export class DownloadQueueManager {
   private async runTask(task: DownloadTask): Promise<void> {
     try {
       const settings = this.adapter.getSettings();
-      const plan = resolveDownloadPlan(task.item, settings.videoQualityMode);
+      const plan = resolveDownloadPlan(
+        task.item,
+        settings.videoQualityMode,
+        settings.tiktokCodecPreference,
+      );
 
       if (plan.mode === 'mux' && plan.dashVideoUrl && plan.dashAudioUrl) {
         await this.executeMuxOrFallback(task, plan.dashVideoUrl, plan.dashAudioUrl, plan.directUrl);
@@ -1018,7 +1174,11 @@ export class DownloadQueueManager {
       }
       task.item = { ...task.item, ...refreshed };
       const settings = this.adapter.getSettings();
-      const nextPlan = resolveDownloadPlan(task.item, settings.videoQualityMode);
+      const nextPlan = resolveDownloadPlan(
+        task.item,
+        settings.videoQualityMode,
+        settings.tiktokCodecPreference,
+      );
       if (task.item.type === 'photo') {
         return task.item.hdUrl || task.item.url || currentUrl;
       }
@@ -1099,7 +1259,11 @@ export class DownloadQueueManager {
     if ((!muxResult?.success || !muxResult.objectUrl) && muxError && isExpiredUrlError(muxError) && this.adapter.refreshMediaItem) {
       const refreshedUrl = await this.tryRefreshTaskItem(task, fallbackDirectUrl || dashVideoUrl);
       const settings = this.adapter.getSettings();
-      const refreshedPlan = resolveDownloadPlan(task.item, settings.videoQualityMode);
+      const refreshedPlan = resolveDownloadPlan(
+        task.item,
+        settings.videoQualityMode,
+        settings.tiktokCodecPreference,
+      );
       nextFallbackUrl = refreshedPlan.directUrl || refreshedUrl || nextFallbackUrl;
 
       if (refreshedPlan.dashVideoUrl && refreshedPlan.dashAudioUrl && !this.isTaskCancelled(task)) {

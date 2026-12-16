@@ -8,12 +8,18 @@ import {
   Image as ImageIcon,
   Moon,
   Sun,
+  User,
 } from 'lucide-react';
 import { t, type TranslationKey } from '@shared/i18n';
 import type { FacebookTabType, LanguageCode, PageContext } from '@shared/types';
 import { isSupportedPageContext } from '@shared/utils';
 import { uiText } from '../localI18n';
-import { buildFacebookTabUrl, buildInstagramTabUrl, type ThemeMode } from '../utils';
+import {
+  buildFacebookTabUrl,
+  buildInstagramTabUrl,
+  buildTikTokProfileUrl,
+  type ThemeMode,
+} from '../utils';
 
 interface HeaderProps {
   language: LanguageCode;
@@ -24,6 +30,7 @@ interface HeaderProps {
   onJumpToTab: (url: string) => void;
   onOpenFacebook: () => void;
   onOpenInstagram: () => void;
+  onOpenTikTok: () => void;
 }
 
 const TAB_TYPE_KEY_MAP: Record<FacebookTabType, TranslationKey> = {
@@ -34,6 +41,9 @@ const TAB_TYPE_KEY_MAP: Record<FacebookTabType, TranslationKey> = {
   stories: 'tabTypeStories',
   posts: 'tabTypePosts',
   tagged: 'tabTypeTagged',
+  reposts: 'tabTypeReposts',
+  favorites: 'tabTypeFavorites',
+  liked: 'tabTypeLiked',
   profile: 'tabTypeProfile',
   page: 'tabTypePage',
   group: 'tabTypeGroup',
@@ -49,8 +59,10 @@ export const Header: React.FC<HeaderProps> = ({
   onJumpToTab,
   onOpenFacebook,
   onOpenInstagram,
+  onOpenTikTok,
 }) => {
   const isInstagram = Boolean(pageContext?.isInstagram || pageContext?.platform === 'instagram');
+  const isTikTok = Boolean(pageContext?.isTikTok || pageContext?.platform === 'tiktok');
   const isSupported = isSupportedPageContext(pageContext);
 
   const photosUrl = buildFacebookTabUrl(pageContext, 'photos');
@@ -61,8 +73,10 @@ export const Header: React.FC<HeaderProps> = ({
   const igReelsUrl = buildInstagramTabUrl(pageContext, 'reels');
   const igTaggedUrl = buildInstagramTabUrl(pageContext, 'tagged');
 
+  const tiktokProfileUrl = buildTikTokProfileUrl(pageContext);
+
   const canQuickJump = Boolean(
-    photosUrl || videosUrl || fbReelsUrl || igPostsUrl || igReelsUrl || igTaggedUrl,
+    photosUrl || videosUrl || fbReelsUrl || igPostsUrl || igReelsUrl || igTaggedUrl || tiktokProfileUrl,
   );
 
   return (
@@ -116,10 +130,12 @@ export const Header: React.FC<HeaderProps> = ({
                   className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white uppercase ${
                     isInstagram
                       ? 'bg-gradient-to-r from-pink-500 to-amber-500'
-                      : 'bg-blue-600'
+                      : isTikTok
+                        ? 'bg-slate-950 ring-1 ring-cyan-400/75 shadow-[1.5px_1.5px_0_0_#f43f5e]'
+                        : 'bg-blue-600'
                   }`}
                 >
-                  {isInstagram ? 'IG' : 'FB'}
+                  {isInstagram ? 'IG' : isTikTok ? 'TT' : 'FB'}
                 </span>
                 <span
                   className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100"
@@ -192,7 +208,21 @@ export const Header: React.FC<HeaderProps> = ({
                     onClick={() => onJumpToTab(igTaggedUrl)}
                   />
                 )}
+                {tiktokProfileUrl && (
+                  <QuickNavPill
+                    active={pageContext.tabType === 'videos' && !pageContext.url.includes('/video/')}
+                    icon={<User className="h-3 w-3" />}
+                    label={uiText(language, 'tiktokProfileLink')}
+                    onClick={() => onJumpToTab(tiktokProfileUrl)}
+                  />
+                )}
               </div>
+            )}
+
+            {isTikTok && (
+              <p className="mt-1.5 text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+                {uiText(language, 'tiktokQuickHint')}
+              </p>
             )}
           </div>
         ) : (
@@ -221,6 +251,14 @@ export const Header: React.FC<HeaderProps> = ({
                     className="inline-flex items-center gap-1 rounded-md bg-gradient-to-r from-pink-600 to-amber-500 px-2.5 py-1 text-[11px] font-medium text-white shadow-xs transition hover:opacity-90"
                   >
                     <span>{uiText(language, 'openInstagramBtn')}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenTikTok}
+                    className="inline-flex items-center gap-1 rounded-md bg-slate-950 px-2.5 py-1 text-[11px] font-medium text-white ring-1 ring-cyan-400/60 shadow-[1.5px_1.5px_0_0_#f43f5e] transition hover:opacity-90"
+                  >
+                    <span>{uiText(language, 'openTikTokBtn')}</span>
                     <ExternalLink className="h-3 w-3" />
                   </button>
                 </div>

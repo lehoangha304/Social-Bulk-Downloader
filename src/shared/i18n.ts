@@ -21,6 +21,9 @@ export interface TranslationDictionary {
   tabTypeStories: string;
   tabTypePosts: string;
   tabTypeTagged: string;
+  tabTypeReposts: string;
+  tabTypeFavorites: string;
+  tabTypeLiked: string;
   tabTypeProfile: string;
   tabTypePage: string;
   tabTypeGroup: string;
@@ -45,6 +48,7 @@ export interface TranslationDictionary {
   filterPhotos: string;
   filterVideos: string;
   filterReels: string;
+  filterAudio: string;
   hideDownloaded: string;
   searchPlaceholder: string;
   minDurationLabel: string;
@@ -70,6 +74,7 @@ export interface TranslationDictionary {
   inlineFailed: string;
   inlineOpenPanel: string;
   inlineDownloadAllSlides: string;
+  inlineDownloadAudio: string;
 
   // Download Queue
   queueEmptyTitle: string;
@@ -120,6 +125,11 @@ export interface TranslationDictionary {
   videoQualityAutoMuxDesc: string;
   videoQualityProgressive: string;
   videoQualityProgressiveDesc: string;
+  tiktokCodecLabel: string;
+  tiktokCodecH264: string;
+  tiktokCodecH264Desc: string;
+  tiktokCodecHighest: string;
+  tiktokCodecHighestDesc: string;
   filenameTemplateLabel: string;
   filenameTemplateHint: string;
   skipDownloadedSettingLabel: string;
@@ -138,6 +148,7 @@ export interface TranslationDictionary {
   guardReasonRateLimit: string;
   guardReasonCheckpoint: string;
   guardReasonLoginWall: string;
+  guardCaptcha: string;
   guardCooldownHint: string;
   guardDismiss: string;
 
@@ -167,16 +178,16 @@ export interface TranslationDictionary {
 
 const en: TranslationDictionary = {
   appTitle: 'Social Bulk Downloader',
-  appSubtitle: 'FB & IG Media Saver',
+  appSubtitle: 'FB, IG & TikTok Media Saver',
   navMedia: 'Media',
   navQueue: 'Queue',
   navHistory: 'History',
   navSettings: 'Settings',
 
-  notOnFacebookTitle: 'Open Facebook or Instagram',
+  notOnFacebookTitle: 'Open Facebook, Instagram, or TikTok',
   notOnFacebookDesc:
-    'Navigate to any Facebook or Instagram profile, page, posts, photos, videos, or reels tab to scan and bulk download media.',
-  openFacebookHint: 'Waiting for an active facebook.com or instagram.com tab...',
+    'Navigate to any Facebook, Instagram, or TikTok profile, page, posts, photos, videos, or reels tab to scan and bulk download media.',
+  openFacebookHint: 'Waiting for an active facebook.com, instagram.com, or tiktok.com tab...',
   currentPageLabel: 'Current page',
   tabTypePhotos: 'Photos',
   tabTypeAlbums: 'Albums',
@@ -185,6 +196,9 @@ const en: TranslationDictionary = {
   tabTypeStories: 'Stories',
   tabTypePosts: 'Posts',
   tabTypeTagged: 'Tagged',
+  tabTypeReposts: 'Reposts',
+  tabTypeFavorites: 'Favorites',
+  tabTypeLiked: 'Liked',
   tabTypeProfile: 'Profile',
   tabTypePage: 'Page',
   tabTypeGroup: 'Group',
@@ -208,6 +222,7 @@ const en: TranslationDictionary = {
   filterPhotos: 'Photos',
   filterVideos: 'Videos',
   filterReels: 'Reels',
+  filterAudio: 'Audio',
   hideDownloaded: 'Hide downloaded',
   searchPlaceholder: 'Filter by ID or caption...',
   minDurationLabel: 'Min video duration (sec)',
@@ -232,9 +247,11 @@ const en: TranslationDictionary = {
   inlineFailed: 'Retry',
   inlineOpenPanel: 'Bulk Panel',
   inlineDownloadAllSlides: 'All ({count})',
+  inlineDownloadAudio: 'Audio',
 
   queueEmptyTitle: 'Download queue is empty',
-  queueEmptyDesc: 'Select photos or videos in the Media tab or use inline buttons on Facebook / Instagram.',
+  queueEmptyDesc:
+    'Select photos, videos, or audio in the Media tab or use inline buttons on Facebook / Instagram / TikTok.',
   pauseQueue: 'Pause Queue',
   resumeQueue: 'Resume Queue',
   retryFailed: 'Retry Failed',
@@ -282,6 +299,13 @@ const en: TranslationDictionary = {
   videoQualityProgressive: 'Progressive Only',
   videoQualityProgressiveDesc:
     'Downloads direct progressive MP4 streams only (faster, may be SD on some reels/videos).',
+  tiktokCodecLabel: 'TikTok Video Codec',
+  tiktokCodecH264: 'H.264 First (Compatible)',
+  tiktokCodecH264Desc:
+    'Prefers widely compatible H.264 (AVC) MP4 streams for playback on all devices.',
+  tiktokCodecHighest: 'Highest Bitrate (HEVC / ByteVC1)',
+  tiktokCodecHighestDesc:
+    'Prefers higher-bitrate HEVC streams when available (best quality, may require modern players).',
   filenameTemplateLabel: 'Filename Template',
   filenameTemplateHint: 'Tokens: {page}, {type}, {date}, {id}, {author}',
   skipDownloadedSettingLabel: 'Skip previously downloaded items',
@@ -289,7 +313,7 @@ const en: TranslationDictionary = {
   resetDefaults: 'Reset Defaults',
   settingsSaved: 'Saved',
 
-  errorNoActiveTab: 'No active Facebook or Instagram tab found.',
+  errorNoActiveTab: 'No active Facebook, Instagram, or TikTok tab found.',
   errorScanFailed: 'Could not communicate with the page tab. Try reloading the page.',
   errorDownloadFailed: 'Download failed',
   errorMuxFailed: 'HD video muxing failed',
@@ -301,14 +325,16 @@ const en: TranslationDictionary = {
     'Security checkpoint detected. Please verify your account in the browser before resuming.',
   guardReasonLoginWall:
     'Session expired or login required. Please sign in again and retry.',
+  guardCaptcha:
+    'CAPTCHA verification detected. Please solve the challenge in the browser before resuming.',
   guardCooldownHint: 'Wait a few minutes before resuming or switch to the Safe speed preset.',
   guardDismiss: 'Dismiss',
 
   batchTitle: 'Batch URLs',
   batchDesc:
-    'Paste multiple Facebook or Instagram URLs (one per line) to scan and download sequentially.',
+    'Paste multiple Facebook, Instagram, or TikTok URLs (one per line) to scan and download sequentially.',
   batchInputPlaceholder:
-    'https://www.facebook.com/page/photos\nhttps://www.instagram.com/username/',
+    'https://www.facebook.com/page/photos\nhttps://www.instagram.com/username/\nhttps://www.tiktok.com/@username',
   batchAutoDownloadLabel: 'Auto-enqueue discovered media for download',
   batchValidUrlsCount: '{count} valid URLs',
   batchStart: 'Start Batch',
@@ -326,21 +352,21 @@ const en: TranslationDictionary = {
   batchUrlCompleted: 'Done ({count})',
   batchUrlFailed: 'Failed',
   batchUrlCancelled: 'Cancelled',
-  batchEmptyUrlsError: 'Enter at least one valid Facebook or Instagram URL.',
+  batchEmptyUrlsError: 'Enter at least one valid Facebook, Instagram, or TikTok URL.',
 };
 
 const vi: TranslationDictionary = {
   appTitle: 'Social Bulk Downloader',
-  appSubtitle: 'Tải hàng loạt Ảnh, Video & Reels FB / IG',
+  appSubtitle: 'Tải hàng loạt Ảnh, Video, Reels & Nhạc FB / IG / TikTok',
   navMedia: 'Media',
   navQueue: 'Hàng đợi',
   navHistory: 'Lịch sử',
   navSettings: 'Cài đặt',
 
-  notOnFacebookTitle: 'Hãy mở Facebook hoặc Instagram',
+  notOnFacebookTitle: 'Hãy mở Facebook, Instagram hoặc TikTok',
   notOnFacebookDesc:
-    'Truy cập trang cá nhân, Fanpage, Nhóm, tab Ảnh, Video hoặc Reels trên Facebook / Instagram để quét và tải hàng loạt.',
-  openFacebookHint: 'Đang chờ tab facebook.com hoặc instagram.com hoạt động...',
+    'Truy cập trang cá nhân, Fanpage, Nhóm, tab Ảnh, Video, Reels trên Facebook, Instagram hoặc TikTok để quét và tải hàng loạt.',
+  openFacebookHint: 'Đang chờ tab facebook.com, instagram.com hoặc tiktok.com hoạt động...',
   currentPageLabel: 'Trang hiện tại',
   tabTypePhotos: 'Ảnh',
   tabTypeAlbums: 'Album',
@@ -349,6 +375,9 @@ const vi: TranslationDictionary = {
   tabTypeStories: 'Stories',
   tabTypePosts: 'Bài viết',
   tabTypeTagged: 'Gắn thẻ',
+  tabTypeReposts: 'Đăng lại',
+  tabTypeFavorites: 'Yêu thích',
+  tabTypeLiked: 'Đã thích',
   tabTypeProfile: 'Trang cá nhân',
   tabTypePage: 'Fanpage',
   tabTypeGroup: 'Nhóm',
@@ -372,6 +401,7 @@ const vi: TranslationDictionary = {
   filterPhotos: 'Ảnh',
   filterVideos: 'Video',
   filterReels: 'Reels',
+  filterAudio: 'Âm thanh',
   hideDownloaded: 'Ẩn đã tải',
   searchPlaceholder: 'Lọc theo ID hoặc mô tả...',
   minDurationLabel: 'Thời lượng video tối thiểu (giây)',
@@ -396,9 +426,11 @@ const vi: TranslationDictionary = {
   inlineFailed: 'Thử lại',
   inlineOpenPanel: 'Mở bảng tải',
   inlineDownloadAllSlides: 'Cả bài ({count})',
+  inlineDownloadAudio: 'Âm thanh',
 
   queueEmptyTitle: 'Hàng đợi tải trống',
-  queueEmptyDesc: 'Chọn ảnh hoặc video ở tab Media, hoặc bấm nút tải trực tiếp trên Facebook / Instagram.',
+  queueEmptyDesc:
+    'Chọn ảnh, video hoặc âm thanh ở tab Media, hoặc bấm nút tải trực tiếp trên Facebook / Instagram / TikTok.',
   pauseQueue: 'Tạm dừng tải',
   resumeQueue: 'Tiếp tục tải',
   retryFailed: 'Thử lại lỗi',
@@ -446,6 +478,13 @@ const vi: TranslationDictionary = {
   videoQualityProgressive: 'Chỉ tải luồng gộp sẵn',
   videoQualityProgressiveDesc:
     'Chỉ tải file MP4 progressive có sẵn (nhanh hơn, một số video có thể là SD).',
+  tiktokCodecLabel: 'Codec Video TikTok',
+  tiktokCodecH264: 'Ưu tiên H.264 (Tương thích cao)',
+  tiktokCodecH264Desc:
+    'Ưu tiên MP4 H.264 (AVC) để phát ổn định trên mọi thiết bị và trình phát.',
+  tiktokCodecHighest: 'Bitrate cao nhất (HEVC / ByteVC1)',
+  tiktokCodecHighestDesc:
+    'Ưu tiên luồng HEVC bitrate cao hơn nếu có (nét nhất, cần trình phát hỗ trợ HEVC).',
   filenameTemplateLabel: 'Mẫu tên file lưu về',
   filenameTemplateHint: 'Biến hỗ trợ: {page}, {type}, {date}, {id}, {author}',
   skipDownloadedSettingLabel: 'Bỏ qua mục đã tải trước đó',
@@ -453,7 +492,7 @@ const vi: TranslationDictionary = {
   resetDefaults: 'Khôi phục mặc định',
   settingsSaved: 'Đã lưu',
 
-  errorNoActiveTab: 'Không tìm thấy tab Facebook hoặc Instagram đang mở.',
+  errorNoActiveTab: 'Không tìm thấy tab Facebook, Instagram hoặc TikTok đang mở.',
   errorScanFailed: 'Không thể kết nối với tab trang web. Hãy thử tải lại trang.',
   errorDownloadFailed: 'Tải xuống thất bại',
   errorMuxFailed: 'Ghép video HD thất bại',
@@ -465,14 +504,16 @@ const vi: TranslationDictionary = {
     'Phát hiện yêu cầu xác minh (Checkpoint). Vui lòng xác minh trên trình duyệt trước khi tiếp tục.',
   guardReasonLoginWall:
     'Phiên đăng nhập đã hết hạn hoặc bị chặn. Vui lòng đăng nhập lại rồi thử lại.',
+  guardCaptcha:
+    'Phát hiện yêu cầu xác minh CAPTCHA. Vui lòng giải CAPTCHA trên trình duyệt trước khi tiếp tục.',
   guardCooldownHint: 'Hãy đợi vài phút trước khi tiếp tục hoặc chuyển sang chế độ An toàn.',
   guardDismiss: 'Đã hiểu',
 
   batchTitle: 'Quét nhiều URL',
   batchDesc:
-    'Dán nhiều link Facebook hoặc Instagram (mỗi dòng một URL) để quét và tải tuần tự.',
+    'Dán nhiều link Facebook, Instagram hoặc TikTok (mỗi dòng một URL) để quét và tải tuần tự.',
   batchInputPlaceholder:
-    'https://www.facebook.com/page/photos\nhttps://www.instagram.com/username/',
+    'https://www.facebook.com/page/photos\nhttps://www.instagram.com/username/\nhttps://www.tiktok.com/@username',
   batchAutoDownloadLabel: 'Tự động đưa media tìm được vào hàng đợi tải',
   batchValidUrlsCount: '{count} URL hợp lệ',
   batchStart: 'Bắt đầu quét lô',
@@ -490,7 +531,7 @@ const vi: TranslationDictionary = {
   batchUrlCompleted: 'Xong ({count})',
   batchUrlFailed: 'Lỗi',
   batchUrlCancelled: 'Đã hủy',
-  batchEmptyUrlsError: 'Vui lòng nhập ít nhất một URL Facebook hoặc Instagram hợp lệ.',
+  batchEmptyUrlsError: 'Vui lòng nhập ít nhất một URL Facebook, Instagram hoặc TikTok hợp lệ.',
 };
 
 export type TranslationKey = keyof TranslationDictionary;

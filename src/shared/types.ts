@@ -1,6 +1,6 @@
-export type Platform = 'facebook' | 'instagram';
+export type Platform = 'facebook' | 'instagram' | 'tiktok';
 
-export type MediaType = 'photo' | 'video' | 'reel';
+export type MediaType = 'photo' | 'video' | 'reel' | 'audio';
 
 export type FacebookTabType =
   | 'photos'
@@ -10,6 +10,9 @@ export type FacebookTabType =
   | 'stories'
   | 'posts'
   | 'tagged'
+  | 'reposts'
+  | 'favorites'
+  | 'liked'
   | 'profile'
   | 'page'
   | 'group'
@@ -31,6 +34,8 @@ export interface MediaItem {
   hdUrl?: string;
   /** Standard-definition progressive fallback URL for videos. */
   sdUrl?: string;
+  /** Higher-bitrate HEVC video stream URL (e.g. TikTok ByteVC1/H.265). */
+  hevcUrl?: string;
   /** DASH video-only stream URL used for offscreen MP4 muxing. */
   dashVideoUrl?: string;
   /** DASH audio-only stream URL used for offscreen MP4 muxing. */
@@ -51,6 +56,8 @@ export interface MediaItem {
   isStory?: boolean;
   caption?: string;
   authorName?: string;
+  musicTitle?: string;
+  musicAuthor?: string;
   source: MediaSource;
   alreadyDownloaded?: boolean;
 }
@@ -64,6 +71,7 @@ export interface PageContext {
   tabType: FacebookTabType;
   isFacebook: boolean;
   isInstagram?: boolean;
+  isTikTok?: boolean;
   isSupported?: boolean;
   updatedAt: number;
 }
@@ -133,6 +141,8 @@ export type SpeedPreset = 'safe' | 'balanced' | 'custom';
 
 export type VideoQualityMode = 'auto_hd_mux' | 'progressive_only';
 
+export type TikTokCodecPreference = 'h264_first' | 'highest_bitrate';
+
 export type LanguageCode = 'vi' | 'en';
 
 export interface ExtensionSettings {
@@ -143,6 +153,7 @@ export interface ExtensionSettings {
   scrollDelayMs: number;
   downloadDelayMs: number;
   videoQualityMode: VideoQualityMode;
+  tiktokCodecPreference?: TikTokCodecPreference;
   skipDownloaded: boolean;
   maxAutoScrolls: number;
   includeSubfolderByType: boolean;
@@ -167,10 +178,11 @@ export interface PageHistorySummary {
   photoCount: number;
   videoCount: number;
   reelCount: number;
+  audioCount?: number;
   lastDownloadedAt: number;
 }
 
-export type GuardReason = 'rate_limit_429' | 'checkpoint' | 'login_wall';
+export type GuardReason = 'rate_limit_429' | 'checkpoint' | 'login_wall' | 'captcha';
 
 export interface GuardAlert {
   id: string;

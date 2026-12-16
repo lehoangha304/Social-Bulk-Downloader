@@ -194,6 +194,7 @@ export class HistoryDatabase {
               photoCount: 0,
               videoCount: 0,
               reelCount: 0,
+              audioCount: 0,
               lastDownloadedAt: rec.downloadedAt,
             };
             byPage.set(rec.pageKey, summary);
@@ -203,6 +204,9 @@ export class HistoryDatabase {
           if (rec.mediaType === 'photo') summary.photoCount += 1;
           else if (rec.mediaType === 'video') summary.videoCount += 1;
           else if (rec.mediaType === 'reel') summary.reelCount += 1;
+          else if (rec.mediaType === 'audio') {
+            summary.audioCount = (summary.audioCount ?? 0) + 1;
+          }
 
           if (rec.downloadedAt >= summary.lastDownloadedAt) {
             summary.lastDownloadedAt = rec.downloadedAt;

@@ -5,6 +5,7 @@ import type {
   MediaType,
   PageContext,
   SpeedPreset,
+  TikTokCodecPreference,
 } from './types';
 
 export const SPEED_PRESET_CONFIG: Record<
@@ -33,6 +34,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   scrollDelayMs: SPEED_PRESET_CONFIG.safe.scrollDelayMs,
   downloadDelayMs: SPEED_PRESET_CONFIG.safe.downloadDelayMs,
   videoQualityMode: 'auto_hd_mux',
+  tiktokCodecPreference: 'h264_first',
   skipDownloaded: true,
   maxAutoScrolls: 0,
   includeSubfolderByType: true,
@@ -107,6 +109,8 @@ export function getMediaTypeFolder(type: MediaType): string {
       return 'videos';
     case 'reel':
       return 'reels';
+    case 'audio':
+      return 'audio';
   }
 }
 
@@ -117,6 +121,23 @@ export function getMediaExtension(
     return 'mp4';
   }
   const candidate = item.hdUrl || item.url;
+  if (item.type === 'audio') {
+    try {
+      const pathname = new URL(candidate).pathname.toLowerCase();
+      const match = pathname.match(/\.([a-z0-9]{2,5})$/);
+      if (match) {
+        const ext = match[1];
+        if (ext === 'm4a' || ext === 'aac' || ext === 'mp3') {
+          return ext;
+        }
+      }
+      if (pathname.includes('.m4a') || pathname.includes('/m4a/')) return 'm4a';
+      if (pathname.includes('.aac') || pathname.includes('/aac/')) return 'aac';
+    } catch {
+      // Ignore invalid URL and use default extension
+    }
+    return 'mp3';
+  }
   try {
     const pathname = new URL(candidate).pathname.toLowerCase();
     const match = pathname.match(/\.([a-z0-9]{2,5})$/);
@@ -230,9 +251,24 @@ export function cleanInstagramTitle(title?: string): string {
     .trim();
 }
 
+export function cleanTikTokTitle(title?: string): string {
+  if (!title) return '';
+  return title
+    .replace(/^\(\d+\+?\)\s*/, '')
+    .replace(/\s*[•|\-–]\s*TikTok(?:\s*-\s*Make Your Day)?\s*$/i, '')
+    .replace(/\s+on\s+TikTok\s*$/i, '')
+    .trim();
+}
+
 export function isSupportedPageContext(ctx?: PageContext | null): ctx is PageContext {
   if (!ctx) return false;
-  return Boolean(ctx.isSupported || ctx.isFacebook || ctx.isInstagram);
+  return Boolean(
+    ctx.isSupported ||
+      ctx.isFacebook ||
+      ctx.isInstagram ||
+      ctx.isTikTok ||
+      ctx.platform === 'tiktok',
+  );
 }
 
 function classifyTabSegment(segment?: string | null): FacebookTabType | null {
@@ -517,8 +553,136 @@ export function detectInstagramPageContext(
   };
 }
 
+const RESERVED_TT_PATHS = new Set([
+  'foryou',
+  'following',
+  'explore',
+  'friends',
+  'live',
+  'search',
+  'tag',
+  'music',
+]);
+
+function isTikTokHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === 'tiktok.com' ||
+    host.endsWith('.tiktok.com') ||
+    host === 'vm.tiktok.com' ||
+    host === 'vt.tiktok.com'
+  );
+}
+
 /**
- * Unified platform detector supporting both Facebook and Instagram URLs.
+ * Inspects a TikTok URL and document title to extract canonical `pageKey`, `pageName`,
+ * and `tabType` (`videos` | `posts` | `reposts` | `favorites` | `liked` | `unknown`).
+ */
+export function detectTikTokPageContext(
+  urlString: string,
+  pageTitle?: string,
+): PageContext {
+  const now = Date.now();
+  const cleanedTitle = cleanTikTokTitle(pageTitle);
+
+  let parsed: URL;
+  try {
+    parsed = new URL(urlString);
+  } catch {
+    return {
+      platform: 'tiktok',
+      url: urlString,
+      pageKey: 'tt_unknown',
+      pageName: cleanedTitle || 'Unknown',
+      tabType: 'unknown',
+      isFacebook: false,
+      isInstagram: false,
+      isTikTok: false,
+      isSupported: false,
+      updatedAt: now,
+    };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (!isTikTokHostname(host)) {
+    return {
+      platform: 'tiktok',
+      url: urlString,
+      pageKey: sanitizePathSegment(host, 'external'),
+      pageName: cleanedTitle || host,
+      tabType: 'unknown',
+      isFacebook: false,
+      isInstagram: false,
+      isTikTok: false,
+      isSupported: false,
+      updatedAt: now,
+    };
+  }
+
+  const parts = parsed.pathname
+    .split('/')
+    .map((p) => decodeURIComponent(p))
+    .filter(Boolean);
+
+  let pageKey = 'tt_feed';
+  let tabType: FacebookTabType = 'unknown';
+  let username: string | null = null;
+
+  const first = parts[0]?.toLowerCase() ?? '';
+  const second = parts[1]?.toLowerCase() ?? '';
+
+  if (parts[0]?.startsWith('@') && parts[0].length > 1) {
+    username = parts[0].slice(1);
+    pageKey = `tt_${username}`;
+    if (second === 'photo') {
+      tabType = 'posts';
+    } else if (second === 'reposts') {
+      tabType = 'reposts';
+    } else if (second === 'favorites') {
+      tabType = 'favorites';
+    } else if (second === 'liked') {
+      tabType = 'liked';
+    } else {
+      tabType = 'videos';
+    }
+  } else if (first && RESERVED_TT_PATHS.has(first)) {
+    pageKey = `tt_${first}`;
+    tabType = 'unknown';
+  } else if ((host === 'vm.tiktok.com' || host === 'vt.tiktok.com') && parts[0]) {
+    pageKey = `tt_${parts[0]}`;
+    tabType = 'videos';
+  } else if (first === 't' && parts[1]) {
+    pageKey = `tt_${parts[1]}`;
+    tabType = 'videos';
+  } else if (parts[0]) {
+    pageKey = `tt_${parts[0]}`;
+    tabType = 'unknown';
+  }
+
+  const sanitizedKey = sanitizePathSegment(pageKey, 'tt_feed');
+  const fallbackName = username ? `@${username}` : sanitizedKey;
+  const lowerTitle = cleanedTitle.toLowerCase();
+  const pageName =
+    cleanedTitle && lowerTitle !== 'tiktok' && lowerTitle !== 'tiktok - make your day'
+      ? cleanedTitle
+      : fallbackName;
+
+  return {
+    platform: 'tiktok',
+    url: urlString,
+    pageKey: sanitizedKey,
+    pageName,
+    tabType,
+    isFacebook: false,
+    isInstagram: false,
+    isTikTok: true,
+    isSupported: true,
+    updatedAt: now,
+  };
+}
+
+/**
+ * Unified platform detector supporting Facebook, Instagram, and TikTok URLs.
  */
 export function detectPageContext(
   urlString: string,
@@ -532,6 +696,9 @@ export function detectPageContext(
       host === 'instagr.am'
     ) {
       return detectInstagramPageContext(urlString, pageTitle);
+    }
+    if (isTikTokHostname(host)) {
+      return detectTikTokPageContext(urlString, pageTitle);
     }
   } catch {
     // Fall through to Facebook/external handler
@@ -569,6 +736,7 @@ export function mergeMediaItems(
       url: next.hdUrl || next.url || prev.url,
       hdUrl: next.hdUrl || prev.hdUrl,
       sdUrl: next.sdUrl || prev.sdUrl,
+      hevcUrl: next.hevcUrl || prev.hevcUrl,
       thumbnailUrl: next.thumbnailUrl || prev.thumbnailUrl,
       dashVideoUrl: next.dashVideoUrl || prev.dashVideoUrl,
       dashAudioUrl: next.dashAudioUrl || prev.dashAudioUrl,
@@ -591,6 +759,8 @@ export function mergeMediaItems(
       isStory: prev.isStory || next.isStory ? true : (next.isStory ?? prev.isStory),
       caption: next.caption || prev.caption,
       authorName: next.authorName || prev.authorName,
+      musicTitle: next.musicTitle || prev.musicTitle,
+      musicAuthor: next.musicAuthor || prev.musicAuthor,
       pageName: next.pageName || prev.pageName,
       alreadyDownloaded: Boolean(prev.alreadyDownloaded || next.alreadyDownloaded),
       source:
@@ -614,13 +784,14 @@ export function mergeMediaItems(
 export function resolveDownloadPlan(
   item: MediaItem,
   videoQualityMode: ExtensionSettings['videoQualityMode'],
+  tiktokCodecPreference: TikTokCodecPreference = 'h264_first',
 ): {
   mode: 'direct' | 'mux';
   directUrl?: string;
   dashVideoUrl?: string;
   dashAudioUrl?: string;
 } {
-  if (item.type === 'photo') {
+  if (item.type === 'photo' || item.type === 'audio') {
     return {
       mode: 'direct',
       directUrl: item.hdUrl || item.url,
@@ -641,6 +812,17 @@ export function resolveDownloadPlan(
     };
   }
 
+  if (
+    item.platform === 'tiktok' &&
+    tiktokCodecPreference === 'highest_bitrate' &&
+    item.hevcUrl
+  ) {
+    return {
+      mode: 'direct',
+      directUrl: item.hevcUrl,
+    };
+  }
+
   return {
     mode: 'direct',
     directUrl: item.hdUrl || item.sdUrl || item.url,
@@ -657,13 +839,14 @@ function isSupportedBatchHostname(hostname: string): boolean {
     host === 'instagram.com' ||
     host.endsWith('.instagram.com') ||
     host === 'instagr.am' ||
-    host.endsWith('.instagr.am')
+    host.endsWith('.instagr.am') ||
+    isTikTokHostname(host)
   );
 }
 
 /**
- * Extracts, validates, and deduplicates supported Facebook / Instagram URLs
- * (`facebook.com`, `fb.com`, `instagram.com`, `instagr.am`) from multi-line text.
+ * Extracts, validates, and deduplicates supported Facebook / Instagram / TikTok URLs
+ * (`facebook.com`, `fb.com`, `instagram.com`, `instagr.am`, `tiktok.com`, `vm.tiktok.com`, `vt.tiktok.com`) from multi-line text.
  */
 export function parseBatchUrlsInput(raw: string): string[] {
   if (!raw || !raw.trim()) return [];

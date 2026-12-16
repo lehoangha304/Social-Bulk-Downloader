@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WINDOW_BRIDGE_CHANNEL, type WindowBridgeMessage } from '@shared/types';
 import fbAlbumStoryFixture from './fixtures/facebook-album-story.json';
 import igReelCarouselStoryFixture from './fixtures/instagram-reel-carousel-story.json';
+import tiktokVideoPhotoAudioFixture from './fixtures/tiktok-video-photo-audio.json';
 import { extractMediaFromPayload } from './parser';
 import { extractInstagramMediaFromPayload } from './ig-parser';
+import { extractTikTokMediaFromPayload } from './tt-parser';
 import {
+  detectDomCaptchaGuard,
   detectGuardReason,
   detectGuardReasonFromPathname,
   getPlatformFromHostname,
@@ -133,6 +136,63 @@ describe('v1.2.0 anonymized regression fixtures', () => {
       dashAudioUrl: 'https://scontent.cdninstagram.com/v/t50.2886-16/story_dash_audio.mp4?oh=sda',
     });
   });
+
+  it('extracts TikTok video (H.264 + hevcUrl + sdUrl), 3-slide Photo Mode, and companion mp3 audio end-to-end', () => {
+    const items = extractTikTokMediaFromPayload(tiktokVideoPhotoAudioFixture, {
+      pageUrl: 'https://www.tiktok.com/@demo_creator',
+      discoveredAt: 1740320000000,
+    });
+
+    expect(items).toHaveLength(6);
+
+    const video = items.find((i) => i.id === '741001001001001');
+    expect(video).toMatchObject({
+      platform: 'tiktok',
+      type: 'video',
+      pageKey: 'tt_demo_creator',
+      url: 'https://v16-webapp-prime.tiktok.com/video/tos/alisg/kyoto_1080_h264.mp4?a=1&b=1080',
+      hdUrl: 'https://v16-webapp-prime.tiktok.com/video/tos/alisg/kyoto_1080_h264.mp4?a=1&b=1080',
+      sdUrl: 'https://v16-webapp-prime.tiktok.com/video/tos/alisg/kyoto_540_h264.mp4?a=1&b=540',
+      hevcUrl: 'https://v16-webapp-prime.tiktok.com/video/tos/alisg/kyoto_1080_hevc.mp4?a=1&b=hevc',
+      width: 1080,
+      height: 1920,
+      durationSec: 19,
+      authorName: 'demo_creator',
+      musicTitle: 'Lofi Train Ambience',
+      musicAuthor: 'Demo Soundscapes',
+      permalink: 'https://www.tiktok.com/@demo_creator/video/741001001001001',
+    });
+
+    const slides = items
+      .filter((i) => i.shortcode === '742002002002002' && i.type === 'photo')
+      .sort((a, b) => (a.slideIndex ?? 0) - (b.slideIndex ?? 0));
+    expect(slides).toHaveLength(3);
+    expect(slides.map((s) => s.id)).toEqual([
+      '742002002002002_s1',
+      '742002002002002_s2',
+      '742002002002002_s3',
+    ]);
+    expect(slides[0].permalink).toBe(
+      'https://www.tiktok.com/@demo_creator/photo/742002002002002',
+    );
+    expect(slides[2].width).toBe(1440);
+    expect(slides[2].height).toBe(1920);
+
+    const videoAudio = items.find((i) => i.id === 'tt_audio_990011223344');
+    const photoAudio = items.find((i) => i.id === 'tt_audio_990055667788');
+    expect(videoAudio).toMatchObject({
+      platform: 'tiktok',
+      type: 'audio',
+      url: 'https://sf16-ies-music-sg.tiktokcdn.com/obj/ies-music-aiso/lofi_train_ambience.mp3?x-expires=1740400000',
+      shortcode: '741001001001001',
+    });
+    expect(photoAudio).toMatchObject({
+      platform: 'tiktok',
+      type: 'audio',
+      url: 'https://sf16-ies-music-sg.tiktokcdn.com/obj/ies-music-aiso/bamboo_flute.mp3?x-expires=1740400000',
+      shortcode: '742002002002002',
+    });
+  });
 });
 
 describe('interceptor API routing & guard detection', () => {
@@ -151,6 +211,18 @@ describe('interceptor API routing & guard detection', () => {
 
     expect(getPlatformFromHostname('www.instagram.com')).toBe('instagram');
     expect(getPlatformFromHostname('www.facebook.com')).toBe('facebook');
+    expect(getPlatformFromHostname('www.tiktok.com')).toBe('tiktok');
+    expect(getPlatformFromHostname('vm.tiktok.com')).toBe('tiktok');
+    expect(getPlatformFromHostname('vt.tiktok.com')).toBe('tiktok');
+
+    expect(isTargetApiUrl('https://www.tiktok.com/api/post/item_list/?count=30')).toBe(true);
+    expect(isTargetApiUrl('https://www.tiktok.com/api/recommend/item_list/')).toBe(true);
+    expect(isTargetApiUrl('https://www.tiktok.com/api/item/detail/?itemId=123')).toBe(true);
+    expect(isTargetApiUrl('https://www.tiktok.com/api/user/post/')).toBe(true);
+    expect(isTargetApiUrl('https://www.tiktok.com/api/favorite/item_list/')).toBe(true);
+    expect(isTargetApiUrl('https://www.tiktok.com/api/repost/item_list/')).toBe(true);
+    expect(isTargetApiUrl('https://www.tiktok.com/api/search/item/full/')).toBe(true);
+    expect(isTargetApiUrl('https://www.tiktok.com/api/user/detail/')).toBe(true);
   });
 
   it('detects 429, /checkpoint/, /accounts/login/, and /login.php without false positives on normal pages', () => {
@@ -182,6 +254,29 @@ describe('interceptor API routing & guard detection', () => {
     expect(detectGuardReasonFromPathname('/DemoPage/photos')).toBeNull();
     expect(detectGuardReasonFromPathname('/accounts/login/')).toBe('login_wall');
     expect(detectGuardReasonFromPathname('/checkpoint/')).toBe('checkpoint');
+    expect(detectGuardReasonFromPathname('/verify/')).toBe('captcha');
+    expect(detectGuardReasonFromPathname('/passport/web/verifycenter/')).toBe('captcha');
+    expect(detectGuardReasonFromPathname('/login')).toBe('login_wall');
+    expect(detectGuardReasonFromPathname('/login/phone-or-email')).toBe('login_wall');
+    expect(
+      detectGuardReason(
+        429,
+        'https://www.tiktok.com/api/post/item_list/',
+        '/@demo_creator',
+      ),
+    ).toBe('rate_limit_429');
+
+    const captchaEl = document.createElement('div');
+    captchaEl.id = 'captcha-verify-container-main-page';
+    document.body.appendChild(captchaEl);
+    try {
+      expect(detectDomCaptchaGuard(document)).toBe('captcha');
+      expect(
+        detectGuardReason(200, 'https://www.tiktok.com/@demo_creator', '/@demo_creator'),
+      ).toBe('captcha');
+    } finally {
+      captchaEl.remove();
+    }
   });
 
   it('emits throttled GUARD_TRIGGERED bridge events on SPA route transitions to /checkpoint/ or /accounts/login/', () => {
@@ -283,6 +378,38 @@ describe('interceptor API routing & guard detection', () => {
       window.fetch = origFetch;
       XMLHttpRequest.prototype.open = origOpen;
       XMLHttpRequest.prototype.send = origSend;
+      delete (window as unknown as Record<string, unknown>).__FB_BULK_DOWNLOADER_INTERCEPTOR_ACTIVE__;
+    }
+  });
+
+  it('detects TikTok DOM CAPTCHA modal on scroll and emits GUARD_TRIGGERED with reason captcha', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T06:05:00Z'));
+    vi.resetModules();
+    delete (window as unknown as Record<string, unknown>).__FB_BULK_DOWNLOADER_INTERCEPTOR_ACTIVE__;
+
+    const captchaEl = document.createElement('div');
+    captchaEl.id = 'captcha-verify-container-main-page';
+
+    try {
+      await import('./interceptor');
+      const postSpy = vi.spyOn(window, 'postMessage');
+
+      document.body.appendChild(captchaEl);
+      vi.advanceTimersByTime(1500);
+      window.dispatchEvent(new Event('scroll'));
+
+      const guardMsgs = postSpy.mock.calls
+        .map((call) => call[0] as WindowBridgeMessage)
+        .filter((m) => m?.channel === WINDOW_BRIDGE_CHANNEL && m.type === 'GUARD_TRIGGERED');
+
+      expect(
+        guardMsgs.some(
+          (m) => m.type === 'GUARD_TRIGGERED' && m.reason === 'captcha',
+        ),
+      ).toBe(true);
+    } finally {
+      captchaEl.remove();
       delete (window as unknown as Record<string, unknown>).__FB_BULK_DOWNLOADER_INTERCEPTOR_ACTIVE__;
     }
   });

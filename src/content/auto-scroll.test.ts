@@ -17,8 +17,10 @@ import {
 import { ContentController } from './content';
 import {
   extractPhotoIdFromUrl,
+  extractTikTokIdFromUrl,
   extractVideoIdFromUrl,
   InlineButtonManager,
+  isLikelyAvatarOrIcon,
 } from './inline-buttons';
 
 function makeItem(overrides: Partial<MediaItem> & { id: string }): MediaItem {
@@ -184,6 +186,61 @@ describe('filterMediaItems', () => {
       'r_ok',
       'v_nodur',
     ]);
+  });
+
+  it('allows TikTok audio items regardless of minDurationSec and filters by mediaTypes', () => {
+    const items: MediaItem[] = [
+      makeItem({
+        id: 'tt_v_short',
+        platform: 'tiktok',
+        type: 'video',
+        durationSec: 8,
+        url: 'https://v16.tiktokcdn.com/video_short.mp4',
+      }),
+      makeItem({
+        id: 'tt_v_long',
+        platform: 'tiktok',
+        type: 'video',
+        durationSec: 45,
+        url: 'https://v16.tiktokcdn.com/video_long.mp4',
+      }),
+      makeItem({
+        id: 'tt_audio_short',
+        platform: 'tiktok',
+        type: 'audio',
+        durationSec: 12,
+        url: 'https://sf16-ies-music-va.tiktokcdn.com/sound.mp3',
+        musicTitle: 'Original Sound',
+      }),
+      makeItem({
+        id: 'tt_photo',
+        platform: 'tiktok',
+        type: 'photo',
+        url: 'https://p16-sign.tiktokcdn-us.com/slide1.jpg',
+      }),
+    ];
+
+    const withAudio = filterMediaItems(
+      items,
+      makeFilter({
+        mediaTypes: ['photo', 'video', 'reel', 'audio'],
+        minDurationSec: 20,
+      }),
+    );
+    expect(withAudio.map((i) => i.id)).toEqual([
+      'tt_v_long',
+      'tt_audio_short',
+      'tt_photo',
+    ]);
+
+    const withoutAudio = filterMediaItems(
+      items,
+      makeFilter({
+        mediaTypes: ['photo', 'video'],
+        minDurationSec: 20,
+      }),
+    );
+    expect(withoutAudio.map((i) => i.id)).toEqual(['tt_v_long', 'tt_photo']);
   });
 });
 
@@ -645,6 +702,308 @@ describe('inline button helpers & attachment', () => {
 
     manager.destroy();
   });
+
+  it('extracts TikTok IDs and allows TikTok CDN photos while skipping small avatars', () => {
+    expect(
+      extractTikTokIdFromUrl('https://www.tiktok.com/@creator/video/7350123456789012345'),
+    ).toBe('7350123456789012345');
+    expect(
+      extractTikTokIdFromUrl('https://www.tiktok.com/@creator/photo/7350987654321098765?lang=en'),
+    ).toBe('7350987654321098765');
+    expect(extractTikTokIdFromUrl('https://www.tiktok.com/@creator')).toBeNull();
+
+    const photoImg = document.createElement('img');
+    photoImg.src = 'https://p16-sign.tiktokcdn-us.com/obj/slide1.jpg';
+    Object.defineProperty(photoImg, 'naturalWidth', { value: 1080 });
+    Object.defineProperty(photoImg, 'naturalHeight', { value: 1440 });
+    expect(isLikelyAvatarOrIcon(photoImg)).toBe(false);
+
+    const avatarImg = document.createElement('img');
+    avatarImg.src = 'https://p16-sign-sg.tiktokcdn.com/aweme/100x100/avatar.jpeg';
+    Object.defineProperty(avatarImg, 'naturalWidth', { value: 100 });
+    Object.defineProperty(avatarImg, 'naturalHeight', { value: 100 });
+    expect(isLikelyAvatarOrIcon(avatarImg)).toBe(true);
+  });
+
+  it('attaches TikTok Quick Download and companion .mp3 Audio pill on video players', async () => {
+    document.body.innerHTML = `
+      <div data-e2e="feed-video" id="tt-feed-card">
+        <a href="https://www.tiktok.com/@creator/video/7350123456789012345">watch</a>
+        <div class="css-123-DivVideoWrapper" id="tt-video-wrap">
+          <video poster="https://p16-sign.tiktokcdn.com/poster.jpg"></video>
+        </div>
+      </div>
+    `;
+
+    const videoItem = makeItem({
+      id: '7350123456789012345',
+      platform: 'tiktok',
+      type: 'video',
+      shortcode: '7350123456789012345',
+      url: 'https://v16.tiktokcdn.com/tt_video_hd.mp4',
+      hdUrl: 'https://v16.tiktokcdn.com/tt_video_hd.mp4',
+    });
+    const audioItem = makeItem({
+      id: 'tt_audio_998877',
+      platform: 'tiktok',
+      type: 'audio',
+      shortcode: '7350123456789012345',
+      url: 'https://sf16-ies-music-va.tiktokcdn.com/companion_track.mp3',
+      hdUrl: 'https://sf16-ies-music-va.tiktokcdn.com/companion_track.mp3',
+      musicTitle: 'Chill Beat',
+    });
+
+    const sentItems: MediaItem[] = [];
+    const ttCtx = makeContext({
+      platform: 'tiktok',
+      isFacebook: false,
+      isTikTok: true,
+      url: 'https://www.tiktok.com/@creator',
+      pageKey: 'tt_creator',
+      tabType: 'videos',
+    });
+
+    const manager = new InlineButtonManager({
+      getLanguage: () => 'en',
+      getPageContext: () => ttCtx,
+      lookupMediaItem: (q) =>
+        q.shortcode === '7350123456789012345' && q.type !== 'audio'
+          ? videoItem
+          : null,
+      lookupTikTokAudioItem: (sc) =>
+        sc === '7350123456789012345' ? audioItem : null,
+      sendDownloadSingle: async (item) => {
+        sentItems.push(item);
+        return { ok: true };
+      },
+    });
+
+    manager.scanAndAttach();
+    manager.scanAndAttach();
+
+    const videoBtn = document.querySelector<HTMLButtonElement>(
+      '#tt-video-wrap .fb-bd-inline-btn[data-variant="video"]',
+    );
+    const audioBtn = document.querySelector<HTMLButtonElement>(
+      '#tt-video-wrap .fb-bd-inline-btn[data-variant="audio"]',
+    );
+    expect(videoBtn).not.toBeNull();
+    expect(audioBtn).not.toBeNull();
+    expect(audioBtn!.textContent).toContain('Audio');
+    expect(
+      document.querySelectorAll('#tt-feed-card .fb-bd-inline-btn'),
+    ).toHaveLength(2);
+
+    videoBtn!.click();
+    audioBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sentItems).toHaveLength(2);
+    expect(sentItems[0].id).toBe('7350123456789012345');
+    expect(sentItems[1].id).toBe('tt_audio_998877');
+    expect(sentItems[1].type).toBe('audio');
+
+    manager.destroy();
+  });
+
+  it('attaches TikTok Photo Mode All-Slides and companion Audio pills and enqueues all slides', async () => {
+    document.body.innerHTML = `
+      <div data-e2e="browse-video" id="tt-photo-post">
+        <a href="https://www.tiktok.com/@creator/photo/7350987654321098765">photo</a>
+        <div data-e2e="detail-photo" id="tt-detail-photo">
+          <img src="https://p16-sign.tiktokcdn-us.com/slide1.jpg" width="1080" height="1440" />
+          <img src="https://p16-sign.tiktokcdn-us.com/slide2.jpg" width="1080" height="1440" />
+          <img src="https://p16-sign.tiktokcdn-us.com/slide3.jpg" width="1080" height="1440" />
+        </div>
+      </div>
+    `;
+
+    for (const img of document.querySelectorAll<HTMLImageElement>('#tt-detail-photo img')) {
+      Object.defineProperty(img, 'naturalWidth', { value: 1080 });
+      Object.defineProperty(img, 'naturalHeight', { value: 1440 });
+    }
+
+    const photoSlides: MediaItem[] = [
+      makeItem({
+        id: '7350987654321098765_s1',
+        platform: 'tiktok',
+        type: 'photo',
+        shortcode: '7350987654321098765',
+        slideIndex: 1,
+        url: 'https://p16-sign.tiktokcdn-us.com/slide1_hd.jpg',
+      }),
+      makeItem({
+        id: '7350987654321098765_s2',
+        platform: 'tiktok',
+        type: 'photo',
+        shortcode: '7350987654321098765',
+        slideIndex: 2,
+        url: 'https://p16-sign.tiktokcdn-us.com/slide2_hd.jpg',
+      }),
+      makeItem({
+        id: '7350987654321098765_s3',
+        platform: 'tiktok',
+        type: 'photo',
+        shortcode: '7350987654321098765',
+        slideIndex: 3,
+        url: 'https://p16-sign.tiktokcdn-us.com/slide3_hd.jpg',
+      }),
+    ];
+    const audioItem = makeItem({
+      id: 'tt_audio_554433',
+      platform: 'tiktok',
+      type: 'audio',
+      shortcode: '7350987654321098765',
+      url: 'https://muscdn.com/photo_bgm.mp3',
+    });
+
+    const enqueuedBatches: MediaItem[][] = [];
+    const downloadedSingle: MediaItem[] = [];
+    const ttCtx = makeContext({
+      platform: 'tiktok',
+      isFacebook: false,
+      isTikTok: true,
+      url: 'https://www.tiktok.com/@creator/photo/7350987654321098765',
+      pageKey: 'tt_creator',
+      tabType: 'posts',
+    });
+
+    const manager = new InlineButtonManager({
+      getLanguage: () => 'en',
+      getPageContext: () => ttCtx,
+      lookupMediaItem: () => null,
+      lookupCarouselSlides: (sc) =>
+        sc === '7350987654321098765' ? [...photoSlides, audioItem] : [],
+      lookupTikTokAudioItem: (sc) =>
+        sc === '7350987654321098765' ? audioItem : null,
+      sendDownloadSingle: async (item) => {
+        downloadedSingle.push(item);
+        return { ok: true };
+      },
+      sendEnqueueDownloads: async (items) => {
+        enqueuedBatches.push(items);
+        return { ok: true };
+      },
+    });
+
+    manager.scanAndAttach();
+
+    const allBtn = document.querySelector<HTMLButtonElement>(
+      '#tt-detail-photo [data-fb-bd-carousel-btn="1"]',
+    );
+    const audioBtn = document.querySelector<HTMLButtonElement>(
+      '#tt-detail-photo [data-fb-bd-audio-btn="1"]',
+    );
+    const photoBtn = document.querySelector<HTMLButtonElement>(
+      '#tt-detail-photo .fb-bd-inline-btn[data-variant="photo"]',
+    );
+
+    expect(allBtn).not.toBeNull();
+    expect(allBtn!.textContent).toContain('All (3)');
+    expect(audioBtn).not.toBeNull();
+    expect(photoBtn).not.toBeNull();
+
+    allBtn!.click();
+    audioBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(enqueuedBatches).toHaveLength(1);
+    expect(enqueuedBatches[0].map((i) => i.id)).toEqual([
+      '7350987654321098765_s1',
+      '7350987654321098765_s2',
+      '7350987654321098765_s3',
+    ]);
+    expect(downloadedSingle).toHaveLength(1);
+    expect(downloadedSingle[0].id).toBe('tt_audio_554433');
+
+    manager.destroy();
+  });
+
+  it('resolves TikTok video & companion audio on demand via resolveTikTokShortcodeAll', async () => {
+    document.body.innerHTML = `
+      <div data-e2e="browse-video" id="tt-ondemand-player">
+        <a href="https://www.tiktok.com/@creator/video/7350777888999000111">video</a>
+        <video></video>
+      </div>
+    `;
+
+    const resolvedVideo = makeItem({
+      id: '7350777888999000111',
+      platform: 'tiktok',
+      type: 'video',
+      shortcode: '7350777888999000111',
+      url: 'https://v16.tiktokcdn.com/ondemand.mp4',
+      hdUrl: 'https://v16.tiktokcdn.com/ondemand.mp4',
+    });
+    const resolvedAudio = makeItem({
+      id: 'tt_audio_ondemand',
+      platform: 'tiktok',
+      type: 'audio',
+      shortcode: '7350777888999000111',
+      url: 'https://sf16.tiktokcdn.com/ondemand.mp3',
+    });
+
+    const sentItems: MediaItem[] = [];
+    const ttCtx = makeContext({
+      platform: 'tiktok',
+      isFacebook: false,
+      isTikTok: true,
+      url: 'https://www.tiktok.com/@creator/video/7350777888999000111',
+      pageKey: 'tt_creator',
+      tabType: 'videos',
+    });
+
+    const manager = new InlineButtonManager({
+      getLanguage: () => 'vi',
+      getPageContext: () => ttCtx,
+      lookupMediaItem: () => null,
+      lookupTikTokAudioItem: () => null,
+      resolveTikTokShortcodeAll: async (sc) => {
+        expect(sc).toBe('7350777888999000111');
+        return [resolvedVideo, resolvedAudio];
+      },
+      sendDownloadSingle: async (item) => {
+        sentItems.push(item);
+        return { ok: true };
+      },
+    });
+
+    manager.scanAndAttach();
+
+    const videoBtn = document.querySelector<HTMLButtonElement>(
+      '#tt-ondemand-player [data-variant="video"]',
+    );
+    expect(videoBtn).not.toBeNull();
+    expect(
+      document.querySelector('#tt-ondemand-player [data-fb-bd-audio-btn="1"]'),
+    ).toBeNull();
+
+    videoBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sentItems).toHaveLength(1);
+    expect(sentItems[0].id).toBe('7350777888999000111');
+
+    // Companion audio pill attaches right after on-demand resolution
+    const audioBtn = document.querySelector<HTMLButtonElement>(
+      '#tt-ondemand-player [data-fb-bd-audio-btn="1"]',
+    );
+    expect(audioBtn).not.toBeNull();
+    expect(audioBtn!.textContent).toContain('Âm thanh');
+
+    audioBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sentItems).toHaveLength(2);
+    expect(sentItems[1].id).toBe('tt_audio_ondemand');
+
+    manager.destroy();
+  });
 });
 
 describe('ContentController GUARD_TRIGGERED & carousel lookup', () => {
@@ -746,5 +1105,200 @@ describe('ContentController GUARD_TRIGGERED & carousel lookup', () => {
     ).toEqual(['s1', 's2']);
 
     controller.destroy();
+  });
+
+  it('pauses autoScroll and fires GUARD_TRIGGERED (captcha) when TikTok CAPTCHA modal appears after scroll', () => {
+    type RuntimeListener = (
+      msg: RuntimeMessage,
+      sender: chrome.runtime.MessageSender,
+      sendResponse: (res: unknown) => void,
+    ) => boolean;
+
+    const listeners: RuntimeListener[] = [];
+    const sentMessages: RuntimeMessage[] = [];
+    const originalLocation = window.location;
+
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      writable: true,
+      value: new URL('https://www.tiktok.com/@creator'),
+    });
+    const scrollBySpy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+
+    try {
+      vi.stubGlobal('chrome', {
+        runtime: {
+          lastError: undefined,
+          sendMessage: vi.fn((msg: RuntimeMessage, cb?: (res: unknown) => void) => {
+            sentMessages.push(msg);
+            cb?.({ ok: true });
+          }),
+          onMessage: {
+            addListener: vi.fn((fn: RuntimeListener) => {
+              listeners.push(fn);
+            }),
+          },
+        },
+      });
+
+      document.body.innerHTML = `
+        <div role="tablist">
+          <div data-e2e="videos-tab" aria-selected="false">Videos</div>
+          <div data-e2e="reposts-tab" aria-selected="true">Reposts</div>
+        </div>
+      `;
+
+      const controller = new ContentController();
+      controller.init();
+
+      // Verify profile tab refinement detected 'reposts' even when URL stayed /@creator
+      const ctxMessages = sentMessages.filter(
+        (m): m is Extract<RuntimeMessage, { type: 'PAGE_CONTEXT_CHANGED' }> =>
+          m.type === 'PAGE_CONTEXT_CHANGED',
+      );
+      expect(ctxMessages.at(-1)?.pageContext.platform).toBe('tiktok');
+      expect(ctxMessages.at(-1)?.pageContext.tabType).toBe('reposts');
+
+      // Start auto-scroll scan
+      listeners[0](
+        {
+          type: 'CMD_START_SCAN',
+          filter: makeFilter({ mediaTypes: ['photo', 'video', 'audio'] }),
+          settings: createDefaultSettings({ scrollDelayMs: 1000 }),
+        },
+        {} as chrome.runtime.MessageSender,
+        () => {},
+      );
+      expect(controller.getScanStatus().state).toBe('scanning');
+
+      // Inject TikTok CAPTCHA modal before next scroll tick fires onAfterScroll
+      const captcha = document.createElement('div');
+      captcha.id = 'captcha-verify-container-main-page';
+      document.body.appendChild(captcha);
+
+      vi.advanceTimersByTime(1500);
+
+      expect(controller.getScanStatus().state).toBe('paused');
+      const guardMsg = sentMessages.find((m) => m.type === 'GUARD_TRIGGERED');
+      expect(guardMsg).toEqual({
+        type: 'GUARD_TRIGGERED',
+        reason: 'captcha',
+        platform: 'tiktok',
+        statusCode: undefined,
+        url: 'https://www.tiktok.com/@creator',
+        tabId: undefined,
+      });
+
+      controller.destroy();
+    } finally {
+      scrollBySpy.mockRestore();
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        writable: true,
+        value: originalLocation,
+      });
+    }
+  });
+
+  it('resolves TikTok post items & companion audio via resolveTikTokShortcodeAll and DOM fallback', async () => {
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      writable: true,
+      value: new URL('https://www.tiktok.com/@creator'),
+    });
+
+    const hydrationPayload = {
+      __DEFAULT_SCOPE__: {
+        'webapp.video-detail': {
+          itemInfo: {
+            itemStruct: {
+              id: '7350555666777888999',
+              desc: 'Hydrated TikTok Video',
+              createTime: 1710000000,
+              author: { uniqueId: 'creator' },
+              video: {
+                duration: 21,
+                playAddr: 'https://v16.tiktokcdn.com/hydrated_h264.mp4',
+                cover: 'https://p16-sign.tiktokcdn.com/hydrated_cover.jpg',
+                bitrateInfo: [
+                  {
+                    CodecType: 'h264',
+                    Bitrate: 1200000,
+                    PlayAddr: {
+                      Width: 1080,
+                      Height: 1920,
+                      UrlList: ['https://v16.tiktokcdn.com/hydrated_1080p.mp4'],
+                    },
+                  },
+                ],
+              },
+              music: {
+                id: '88776655',
+                title: 'Hydrated Sound',
+                authorName: 'DJ Test',
+                playUrl: 'https://sf16-ies-music.tiktokcdn.com/hydrated_sound.mp3',
+                duration: 21,
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const htmlDoc = `<!DOCTYPE html><html><head><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify(hydrationPayload)}</script></head><body></body></html>`;
+
+    try {
+      vi.stubGlobal('chrome', {
+        runtime: {
+          lastError: undefined,
+          sendMessage: vi.fn((_msg: RuntimeMessage, cb?: (res: unknown) => void) => {
+            cb?.({ ok: true });
+          }),
+          onMessage: { addListener: vi.fn() },
+        },
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => ({
+          ok: true,
+          text: async () => htmlDoc,
+        })),
+      );
+
+      document.body.innerHTML = `
+        <div data-e2e="feed-video">
+          <a href="https://www.tiktok.com/@creator/video/7350111222333444555">v</a>
+          <video src="https://v16.tiktokcdn.com/dom_fallback.mp4"></video>
+        </div>
+      `;
+
+      const controller = new ContentController();
+      controller.init();
+
+      // DOM fallback captured the HTTP(S) <video>
+      const domVideo = controller
+        .lookupCarouselSlides('7350111222333444555')
+        .find((i) => i.type === 'video');
+      expect(domVideo).toBeDefined();
+      expect(domVideo?.url).toBe('https://v16.tiktokcdn.com/dom_fallback.mp4');
+
+      // On-demand resolution fetches __UNIVERSAL_DATA_FOR_REHYDRATION__ and ingests video + audio
+      const resolved = await controller.resolveTikTokShortcodeAll(
+        '7350555666777888999',
+      );
+      expect(resolved.some((i) => i.type === 'video' && i.id === '7350555666777888999')).toBe(true);
+      const audio = controller.lookupTikTokAudioItem('7350555666777888999');
+      expect(audio).not.toBeNull();
+      expect(audio?.url).toBe('https://sf16-ies-music.tiktokcdn.com/hydrated_sound.mp3');
+
+      controller.destroy();
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        writable: true,
+        value: originalLocation,
+      });
+    }
   });
 });

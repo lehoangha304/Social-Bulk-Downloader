@@ -202,6 +202,28 @@ export function buildInstagramTabUrl(
   return `${origin}/${username}/${target}/`;
 }
 
+export function buildTikTokProfileUrl(pageContext: PageContext | null): string | null {
+  if ((!pageContext?.isTikTok && pageContext?.platform !== 'tiktok') || !pageContext.url) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(pageContext.url);
+    const parts = parsed.pathname
+      .split('/')
+      .map((p) => decodeURIComponent(p))
+      .filter(Boolean);
+    if (parts[0]?.startsWith('@') && parts[0].length > 1) {
+      const username = parts[0].slice(1);
+      return `https://www.tiktok.com/@${encodeURIComponent(username)}`;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
 export function inferPlatformFromUrl(url: string): Platform {
   try {
     const host = new URL(url).hostname.toLowerCase();
@@ -212,6 +234,14 @@ export function inferPlatformFromUrl(url: string): Platform {
       host.endsWith('.instagr.am')
     ) {
       return 'instagram';
+    }
+    if (
+      host === 'tiktok.com' ||
+      host.endsWith('.tiktok.com') ||
+      host === 'vm.tiktok.com' ||
+      host === 'vt.tiktok.com'
+    ) {
+      return 'tiktok';
     }
   } catch {
     // Fallback to facebook

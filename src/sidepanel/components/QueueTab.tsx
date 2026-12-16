@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   Layers,
   Loader2,
+  Music,
   Pause,
   Play,
   RotateCw,
@@ -335,6 +336,8 @@ const QueueTaskCard: React.FC<QueueTaskCardProps> = ({ task, language, onCancel 
             <ImageIcon className="h-3.5 w-3.5" />
           ) : task.mediaType === 'reel' ? (
             <Clapperboard className="h-3.5 w-3.5" />
+          ) : task.mediaType === 'audio' ? (
+            <Music className="h-3.5 w-3.5" />
           ) : (
             <Film className="h-3.5 w-3.5" />
           )}

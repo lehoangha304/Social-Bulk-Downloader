@@ -1,22 +1,28 @@
-# Social Bulk Downloader (v1.2.0)
+# Social Bulk Downloader (v1.3.0)
 
-Chrome Extension (Manifest V3) for bulk downloading Facebook & Instagram media with a Side Panel UI, network interception, Multi-URL batch automation, and in-browser Offscreen HD MP4 muxing.
+Chrome Extension (Manifest V3) for bulk downloading Facebook, Instagram & TikTok media with a Side Panel UI, network interception, Multi-URL batch automation, and in-browser Offscreen HD MP4 muxing.
 
-> **Tiếng Việt:** Tiện ích Chrome (Manifest V3) hỗ trợ quét và tải hàng loạt ảnh, album, story, carousel, video và reels từ Facebook & Instagram trực tiếp trên trình duyệt với giao diện Side Panel, chế độ tải hàng loạt nhiều URL, ghép video/audio DASH HD sang MP4 bằng Offscreen Document, tự động tạm dừng khi gặp giới hạn/checkpoint và đồng bộ tăng dần.
+> **Tiếng Việt:** Tiện ích Chrome (Manifest V3) hỗ trợ quét và tải hàng loạt ảnh, album, story, carousel, video, reels và âm thanh nền từ Facebook, Instagram & TikTok trực tiếp trên trình duyệt với giao diện Side Panel, chế độ tải hàng loạt nhiều URL, ghép video/audio DASH HD sang MP4 bằng Offscreen Document, tự động tạm dừng khi gặp giới hạn/checkpoint/CAPTCHA và đồng bộ tăng dần.
 
 ---
 
 ## Features / Tính năng chính
 
-- **Facebook & Instagram Support / Hỗ trợ đa nền tảng**:
+- **Facebook, Instagram & TikTok Support / Hỗ trợ đa nền tảng**:
   - **Facebook**: Photos, Albums, Stories, Videos, and Reels across profiles, pages, groups, and feeds.
   - **Instagram**: Photos, Multi-item Carousels (including 1-click **Download All Slides**), Stories, Videos, and Reels across profiles, posts, and feeds.
+  - **TikTok**:
+    - **Videos** with configurable **H.264-first** or **Highest-Bitrate / HEVC** codec preference in Settings (`tiktokCodecPreference`).
+    - **Photo Mode** carousel slides with 1-click **All Slides** (`All (N)`) batch download.
+    - **Companion `.mp3` Background Audio** via an inline **Audio / Âm thanh** quick-download pill and the Side Panel `Audio` media filter.
+    - **Profile Tabs & Views**: **Videos**, **Reposts**, **Favorites**, and **Liked** tabs on `/@username` profiles, For You / Following feeds, and video/photo detail pages.
 - **Side Panel & Multi-URL Batch / Giao diện Side Panel & Tải nhiều URL**:
-  - Live page/profile context detection, media type, date-range, resolution (`minWidth` / `minHeight`), and duration (`minDurationSec`) filters, preview selection, queue monitoring, and bilingual UI (`en` / `vi`).
-  - **Multi-URL Batch Tab**: Queue multiple Facebook/Instagram profile, album, or post URLs and process them sequentially in background tabs with shared filters.
-  - Inline 1-click download buttons inside media viewers/lightboxes, carousels (all slides), and reels.
-- **Resilience & Queue Persistence / Bảo vệ tài khoản & Lưu hàng đợi**:
-  - **Auto-Pause Guard**: Automatically pauses active scans, downloads, and batch jobs when HTTP `429`, Checkpoint, Challenge, or Login Wall responses are detected, displaying a dismissible alert in the Side Panel.
+  - Live page/profile context detection, media type (`Photo`, `Video`, `Reel`, `Audio`), date-range, resolution (`minWidth` / `minHeight`), and duration (`minDurationSec`) filters, preview selection, queue monitoring, and bilingual UI (`en` / `vi`).
+  - **Multi-URL Batch Tab**: Queue multiple Facebook, Instagram, or TikTok profile, album, or post URLs and process them sequentially in background tabs with shared filters.
+  - Inline 1-click download pills inside media viewers/lightboxes, carousels / Photo Mode (**All Slides**), companion **Audio** (`.mp3`), and reels/videos.
+- **Resilience, DNR Headers & Queue Persistence / Bảo vệ tài khoản, Header CDN & Lưu hàng đợi**:
+  - **Auto-Pause Guard**: Automatically pauses active scans, downloads, and batch jobs when HTTP `429`, Checkpoint, Challenge, Login Wall, or **TikTok CAPTCHA** (verification modal / `verify` responses) is detected, displaying a dismissible alert in the Side Panel.
+  - **TikTok CDN `declarativeNetRequest` Rule**: Automatically injects `Referer: https://www.tiktok.com/` and `Origin: https://www.tiktok.com` headers via Chrome `declarativeNetRequest` (rule `1001`) so TikTok CDN video/photo/audio downloads succeed cleanly without `403` blocks.
   - **Auto-Refresh Expired CDN Links**: Automatically re-hydrates expired CDN media URLs on `403` / `410` errors before retrying.
   - **Persistent Queue Snapshot**: Persists pending/failed queue tasks and pause state in `chrome.storage.local` so interrupted downloads resume across service worker restarts.
 - **Offscreen DASH MP4 Muxer / Ghép MP4 HD trực tiếp**:
@@ -57,7 +63,7 @@ npm run build
 2. Open Chrome and navigate to `chrome://extensions/`.
 3. Enable **Developer mode** (top-right toggle) / Bật **Chế độ dành cho nhà phát triển**.
 4. Click **Load unpacked** (**Tải tiện ích đã giải nén**) and select the `dist/` folder inside this project.
-5. Pin **Social Bulk Downloader** and open a Facebook or Instagram page, then click the extension icon to open the Side Panel.
+5. Pin **Social Bulk Downloader** and open a Facebook, Instagram, or TikTok page, then click the extension icon to open the Side Panel.
 
 ---
 
@@ -71,7 +77,7 @@ npm run build
 ├── src/
 │   ├── background/            # Service worker, download queue, and tests
 │   ├── content/               # Isolated content script, auto-scroll, inline buttons
-│   ├── injected/              # MAIN-world fetch/XHR/SSR interceptor & FB/IG parsers
+│   ├── injected/              # MAIN-world fetch/XHR/SSR interceptor & FB/IG/TikTok parsers
 │   ├── offscreen/             # Offscreen document & MP4Box/mp4-muxer DASH muxer
 │   ├── shared/                # Shared types, i18n, IndexedDB history, utilities
 │   └── sidepanel/             # React + Tailwind CSS v4 Side Panel UI

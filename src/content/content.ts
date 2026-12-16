@@ -1,6 +1,7 @@
 import {
   WINDOW_BRIDGE_CHANNEL,
   type ExtensionSettings,
+  type FacebookTabType,
   type LanguageCode,
   type MediaItem,
   type PageContext,
@@ -15,10 +16,12 @@ import {
   mergeMediaItems,
 } from '@shared/utils';
 import { parseInstagramHydrationScripts } from '../injected/ig-parser';
+import { parseTikTokHydrationScripts } from '../injected/tt-parser';
 import { AutoScrollController } from './auto-scroll';
 import {
   extractIgShortcodeFromUrl,
   extractPhotoIdFromUrl,
+  extractTikTokIdFromUrl,
   extractVideoIdFromUrl,
   hashFallbackId,
   InlineButtonManager,
@@ -60,6 +63,7 @@ function hasItemUpgraded(prev: MediaItem, next: MediaItem): boolean {
     next.url !== prev.url ||
     next.hdUrl !== prev.hdUrl ||
     next.sdUrl !== prev.sdUrl ||
+    next.hevcUrl !== prev.hevcUrl ||
     next.dashVideoUrl !== prev.dashVideoUrl ||
     next.dashAudioUrl !== prev.dashAudioUrl ||
     Boolean(next.needsMux) !== Boolean(prev.needsMux) ||
@@ -80,6 +84,9 @@ export class ContentController {
   private titleObserver: MutationObserver | null = null;
   private urlPollTimer: ReturnType<typeof setInterval> | null = null;
   private navScanTimer: ReturnType<typeof setTimeout> | null = null;
+  private tabSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private tabClickListener: (() => void) | null = null;
+  private lastCaptchaGuardAt = 0;
 
   private readonly autoScroll: AutoScrollController;
   private readonly inlineButtons: InlineButtonManager;
@@ -87,9 +94,8 @@ export class ContentController {
   constructor() {
     this.lastObservedUrl = window.location.href;
     this.lastObservedTitle = document.title;
-    this.currentContext = detectPageContext(
-      this.lastObservedUrl,
-      this.lastObservedTitle,
+    this.currentContext = this.refineTikTokContext(
+      detectPageContext(this.lastObservedUrl, this.lastObservedTitle),
     );
 
     this.autoScroll = new AutoScrollController({
@@ -100,6 +106,9 @@ export class ContentController {
         });
       },
       onAfterScroll: () => {
+        if (this.checkTikTokCaptchaModal()) {
+          return;
+        }
         this.scanDomForMedia();
         this.inlineButtons.scanAndAttach();
       },
@@ -110,10 +119,13 @@ export class ContentController {
       getPageContext: (): PageContext => this.currentContext,
       lookupMediaItem: (query) => this.lookupMediaItem(query),
       lookupCarouselSlides: (shortcode) => this.lookupCarouselSlides(shortcode),
+      lookupTikTokAudioItem: (shortcode) => this.lookupTikTokAudioItem(shortcode),
       resolveInstagramShortcode: (shortcode, preferredType) =>
         this.resolveInstagramShortcode(shortcode, preferredType),
       resolveInstagramShortcodeAll: (shortcode) =>
         this.resolveInstagramShortcodeAll(shortcode),
+      resolveTikTokShortcodeAll: (shortcode) =>
+        this.resolveTikTokShortcodeAll(shortcode),
       sendDownloadSingle: (item, ctx) => sendDownloadSingleMessage(item, ctx),
       sendEnqueueDownloads: (items, ctx) =>
         sendEnqueueDownloadsMessage(items, ctx),
@@ -314,13 +326,27 @@ export class ContentController {
     };
     observeTitle();
 
-    // Polling fallback for Facebook SPA pushState/replaceState transitions
+    // Polling fallback for Facebook / Instagram / TikTok SPA transitions & profile tab switches
     if (this.urlPollTimer !== null) {
       clearInterval(this.urlPollTimer);
     }
     this.urlPollTimer = setInterval(() => {
       this.handlePotentialNavigation(window.location.href, document.title);
     }, 800);
+
+    if (typeof document !== 'undefined') {
+      this.tabClickListener = () => {
+        if (this.currentContext.platform !== 'tiktok') return;
+        if (this.tabSyncTimer !== null) {
+          clearTimeout(this.tabSyncTimer);
+        }
+        this.tabSyncTimer = setTimeout(() => {
+          this.tabSyncTimer = null;
+          this.handlePotentialNavigation(window.location.href, document.title);
+        }, 80);
+      };
+      document.addEventListener('click', this.tabClickListener, true);
+    }
   }
 
   destroy(): void {
@@ -336,14 +362,126 @@ export class ContentController {
       clearTimeout(this.navScanTimer);
       this.navScanTimer = null;
     }
+    if (this.tabSyncTimer !== null) {
+      clearTimeout(this.tabSyncTimer);
+      this.tabSyncTimer = null;
+    }
+    if (this.tabClickListener && typeof document !== 'undefined') {
+      document.removeEventListener('click', this.tabClickListener, true);
+      this.tabClickListener = null;
+    }
+  }
+
+  private refineTikTokContext(ctx: PageContext): PageContext {
+    if (ctx.platform !== 'tiktok' || typeof document === 'undefined') {
+      return ctx;
+    }
+
+    let pathname = '';
+    try {
+      pathname = new URL(ctx.url).pathname;
+    } catch {
+      return ctx;
+    }
+
+    const parts = pathname.split('/').filter(Boolean);
+    // Only refine tabType dynamically when URL stays on /@username profile root
+    if (parts.length !== 1 || !parts[0].startsWith('@')) {
+      return ctx;
+    }
+
+    const detected = this.detectActiveTikTokProfileTab();
+    if (detected && detected !== ctx.tabType) {
+      return {
+        ...ctx,
+        tabType: detected,
+        updatedAt: Date.now(),
+      };
+    }
+    return ctx;
+  }
+
+  private detectActiveTikTokProfileTab(): FacebookTabType | null {
+    const tabSelectors: Array<[string, FacebookTabType]> = [
+      ['[data-e2e="videos-tab"]', 'videos'],
+      ['[data-e2e="reposts-tab"]', 'reposts'],
+      ['[data-e2e="favorites-tab"]', 'favorites'],
+      ['[data-e2e="liked-tab"]', 'liked'],
+    ];
+
+    for (const [selector, tabType] of tabSelectors) {
+      const el = document.querySelector<HTMLElement>(selector);
+      if (!el) continue;
+      if (
+        el.getAttribute('aria-selected') === 'true' ||
+        el.getAttribute('data-active') === 'true' ||
+        Boolean(el.querySelector('[aria-selected="true"]')) ||
+        Boolean(el.closest('[aria-selected="true"]'))
+      ) {
+        return tabType;
+      }
+    }
+
+    const selectedTabs = document.querySelectorAll<HTMLElement>(
+      '[role="tab"][aria-selected="true"], [data-e2e*="tab" i][aria-selected="true"], [aria-selected="true"]',
+    );
+    for (const tab of selectedTabs) {
+      const e2e = (tab.getAttribute('data-e2e') || '').toLowerCase();
+      const text = (tab.textContent || '').trim().toLowerCase();
+      if (e2e.includes('repost') || text === 'reposts' || text === 'repost' || text === 'đăng lại') {
+        return 'reposts';
+      }
+      if (e2e.includes('favorite') || text === 'favorites' || text === 'favorite' || text === 'yêu thích') {
+        return 'favorites';
+      }
+      if (e2e.includes('liked') || text === 'liked' || text === 'likes' || text === 'đã thích') {
+        return 'liked';
+      }
+      if (e2e.includes('video') || text === 'videos' || text === 'video') {
+        return 'videos';
+      }
+    }
+
+    return null;
+  }
+
+  checkTikTokCaptchaModal(): boolean {
+    if (this.currentContext.platform !== 'tiktok' || typeof document === 'undefined') {
+      return false;
+    }
+
+    const captchaEl = document.querySelector<HTMLElement>(
+      '#captcha-verify-container-main-page, [id*="captcha-verify"], [class*="captcha_verify_container"]',
+    );
+    if (!captchaEl) return false;
+    if (
+      captchaEl.hidden ||
+      captchaEl.getAttribute('aria-hidden') === 'true' ||
+      captchaEl.style.display === 'none' ||
+      captchaEl.style.visibility === 'hidden'
+    ) {
+      return false;
+    }
+
+    const now = Date.now();
+    if (now - this.lastCaptchaGuardAt >= 5000) {
+      this.lastCaptchaGuardAt = now;
+      this.handleGuardTriggered({
+        reason: 'captcha',
+        platform: 'tiktok',
+        url: window.location.href,
+      });
+    } else if (this.autoScroll.getStatus().state === 'scanning') {
+      this.autoScroll.pause();
+    }
+    return true;
   }
 
   private refreshContextNow(): void {
     this.lastObservedUrl = window.location.href;
     this.lastObservedTitle = document.title;
-    this.currentContext = detectPageContext(
-      this.lastObservedUrl,
-      this.lastObservedTitle,
+    this.currentContext = this.refineTikTokContext(
+      detectPageContext(this.lastObservedUrl, this.lastObservedTitle),
     );
   }
 
@@ -352,6 +490,16 @@ export class ContentController {
       nextUrl === this.lastObservedUrl &&
       nextTitle === this.lastObservedTitle
     ) {
+      if (this.currentContext.platform === 'tiktok') {
+        const refined = this.refineTikTokContext(this.currentContext);
+        if (refined.tabType !== this.currentContext.tabType) {
+          this.currentContext = refined;
+          void sendRuntimeMessage({
+            type: 'PAGE_CONTEXT_CHANGED',
+            pageContext: refined,
+          });
+        }
+      }
       return;
     }
 
@@ -360,7 +508,9 @@ export class ContentController {
     this.lastObservedTitle = nextTitle;
 
     const prevContext = this.currentContext;
-    const nextContext = detectPageContext(nextUrl, nextTitle);
+    const nextContext = this.refineTikTokContext(
+      detectPageContext(nextUrl, nextTitle),
+    );
 
     const pageKeyChanged = nextContext.pageKey !== prevContext.pageKey;
     const tabChanged = nextContext.tabType !== prevContext.tabType;
@@ -456,6 +606,7 @@ export class ContentController {
         changedItems,
         this.currentContext,
       );
+      this.inlineButtons.scheduleScan();
     }
   }
 
@@ -475,12 +626,15 @@ export class ContentController {
   }
 
   private lookupMediaItem(query: MediaLookupQuery): MediaItem | null {
+    const allowAudio = query.type === 'audio';
+
     if (query.id) {
       if (query.type) {
         const typedMatch = this.recentById.get(`${query.type}:${query.id}`);
         if (typedMatch) return typedMatch;
       }
       for (const candidate of this.recentById.values()) {
+        if (!allowAudio && candidate.type === 'audio') continue;
         if (candidate.id === query.id) {
           return candidate;
         }
@@ -489,6 +643,7 @@ export class ContentController {
 
     if (query.url) {
       for (const candidate of this.mediaItems) {
+        if (!allowAudio && candidate.type === 'audio') continue;
         if (
           candidate.hdUrl === query.url ||
           candidate.url === query.url ||
@@ -498,6 +653,7 @@ export class ContentController {
         }
       }
       for (const candidate of this.recentById.values()) {
+        if (!allowAudio && candidate.type === 'audio') continue;
         if (
           candidate.hdUrl === query.url ||
           candidate.url === query.url ||
@@ -510,6 +666,7 @@ export class ContentController {
 
     if (query.posterUrl) {
       for (const candidate of this.recentById.values()) {
+        if (!allowAudio && candidate.type === 'audio') continue;
         if (candidate.thumbnailUrl === query.posterUrl) {
           return candidate;
         }
@@ -518,6 +675,7 @@ export class ContentController {
 
     if (query.shortcode) {
       for (const candidate of this.recentById.values()) {
+        if (!allowAudio && candidate.type === 'audio') continue;
         if (
           candidate.shortcode === query.shortcode &&
           (!query.type || candidate.type === query.type)
@@ -526,6 +684,7 @@ export class ContentController {
         }
       }
       for (const candidate of this.recentById.values()) {
+        if (!allowAudio && candidate.type === 'audio') continue;
         if (candidate.shortcode === query.shortcode) {
           return candidate;
         }
@@ -533,6 +692,85 @@ export class ContentController {
     }
 
     return null;
+  }
+
+  lookupTikTokAudioItem(shortcode: string): MediaItem | null {
+    if (!shortcode) return null;
+    for (const item of this.mediaItems) {
+      if (item.type === 'audio' && item.shortcode === shortcode) {
+        return item;
+      }
+    }
+    for (const item of this.recentById.values()) {
+      if (item.type === 'audio' && item.shortcode === shortcode) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  async resolveTikTokShortcodeAll(itemIdOrUrl: string): Promise<MediaItem[]> {
+    const trimmed = (itemIdOrUrl || '').trim();
+    if (!trimmed) return [];
+
+    const id = /^\d{6,}$/.test(trimmed)
+      ? trimmed
+      : extractTikTokIdFromUrl(trimmed);
+
+    const candidateUrls: string[] = [];
+    const addCandidate = (candidate?: string | null) => {
+      if (!candidate || !/^https?:\/\//i.test(candidate)) return;
+      if (!candidateUrls.includes(candidate)) {
+        candidateUrls.push(candidate);
+      }
+    };
+
+    if (/^https?:\/\//i.test(trimmed)) {
+      addCandidate(trimmed);
+    }
+    if (id) {
+      const existing = this.lookupCarouselSlides(id).find((item) => item.permalink);
+      addCandidate(existing?.permalink);
+      if (
+        typeof window !== 'undefined' &&
+        window.location?.href &&
+        window.location.href.includes(id)
+      ) {
+        addCandidate(window.location.href);
+      }
+      addCandidate(`https://www.tiktok.com/@_/video/${encodeURIComponent(id)}`);
+    }
+
+    for (const targetUrl of candidateUrls) {
+      try {
+        const res = await fetch(targetUrl, { credentials: 'include' });
+        if (!res.ok) continue;
+        const html = await res.text();
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const parsed = parseTikTokHydrationScripts(doc, targetUrl, Date.now());
+        if (parsed.length === 0) continue;
+        this.ingestCapturedItems(parsed);
+
+        if (id) {
+          const cached = this.lookupCarouselSlides(id);
+          if (cached.length > 0) {
+            return cached;
+          }
+          const matching = parsed.filter((item) => item.shortcode === id);
+          const slides = matching.length > 0 ? matching : parsed;
+          return [...slides].sort(
+            (a, b) => (a.slideIndex ?? 0) - (b.slideIndex ?? 0),
+          );
+        }
+        return [...parsed].sort(
+          (a, b) => (a.slideIndex ?? 0) - (b.slideIndex ?? 0),
+        );
+      } catch {
+        // Try next candidate or fall back to cached items
+      }
+    }
+
+    return id ? this.lookupCarouselSlides(id) : [];
   }
 
   lookupCarouselSlides(shortcode: string): MediaItem[] {
@@ -624,6 +862,118 @@ export class ContentController {
     const now = Date.now();
     const ctx = this.currentContext;
     const isStory = ctx.tabType === 'stories';
+
+    if (ctx.platform === 'tiktok') {
+      const ttImgs = document.querySelectorAll<HTMLImageElement>(
+        'img[src*="tiktokcdn"], img[src*="tiktokcdn-us"], img[src*="tiktokv"], img[src*="ibytedtos"], img[src*="muscdn"]',
+      );
+
+      for (const img of ttImgs) {
+        if (img.closest('header, nav, [role="navigation"], [aria-hidden="true"]')) {
+          continue;
+        }
+        if (img.parentElement?.querySelector('video')) continue;
+        if (isLikelyAvatarOrIcon(img)) continue;
+
+        const playerCard = img.closest<HTMLElement>(
+          '[data-e2e="feed-video"], [data-e2e="browse-video"]',
+        );
+        if (playerCard?.querySelector('video')) continue;
+
+        const postItem = img.closest<HTMLElement>('[data-e2e="user-post-item"]');
+        const anchor =
+          img.closest<HTMLAnchorElement>('a[href*="/photo/"], a[href*="/video/"]') ||
+          postItem?.querySelector<HTMLAnchorElement>('a[href*="/photo/"], a[href*="/video/"]');
+
+        const inPhotoViewer = Boolean(
+          img.closest('[data-e2e="detail-photo"], div[class*="DivPhotoContainer" i]') ||
+            window.location.pathname.includes('/photo/'),
+        );
+        if (anchor?.href.includes('/video/') && !inPhotoViewer) {
+          continue;
+        }
+
+        const src = img.currentSrc || img.src;
+        if (!src) continue;
+
+        const shortcode =
+          extractTikTokIdFromUrl(anchor?.href) ||
+          extractTikTokIdFromUrl(window.location.href);
+        const id = hashFallbackId(src);
+        const key = `photo:${id}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+
+        discovered.push({
+          id,
+          platform: 'tiktok',
+          type: 'photo',
+          pageKey: ctx.pageKey,
+          pageName: ctx.pageName,
+          url: src,
+          thumbnailUrl: src,
+          width: img.naturalWidth || undefined,
+          height: img.naturalHeight || undefined,
+          shortcode: shortcode || undefined,
+          permalink:
+            anchor?.href ||
+            (shortcode
+              ? `https://www.tiktok.com/@_/photo/${encodeURIComponent(shortcode)}`
+              : undefined),
+          discoveredAt: now,
+          source: 'dom',
+        });
+      }
+
+      const ttVideos = document.querySelectorAll<HTMLVideoElement>('video');
+      for (const video of ttVideos) {
+        const rawSrc =
+          video.currentSrc ||
+          video.src ||
+          video.querySelector<HTMLSourceElement>('source[src]')?.src ||
+          '';
+        if (!rawSrc || !/^https?:\/\//i.test(rawSrc)) continue;
+
+        const container = video.closest<HTMLElement>(
+          '[data-e2e="browse-video"], [data-e2e="feed-video"], [data-e2e="user-post-item"], div[class*="DivVideoWrapper"], article',
+        );
+        const anchor =
+          video.closest<HTMLAnchorElement>('a[href*="/video/"], a[href*="/photo/"]') ||
+          container?.querySelector<HTMLAnchorElement>('a[href*="/video/"], a[href*="/photo/"]');
+        const shortcode =
+          extractTikTokIdFromUrl(anchor?.href) ||
+          extractTikTokIdFromUrl(window.location.href);
+        const videoId = shortcode || hashFallbackId(rawSrc);
+        const key = `video:${videoId}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+
+        discovered.push({
+          id: videoId,
+          platform: 'tiktok',
+          type: 'video',
+          pageKey: ctx.pageKey,
+          pageName: ctx.pageName,
+          url: rawSrc,
+          thumbnailUrl: video.poster || undefined,
+          width: video.videoWidth || undefined,
+          height: video.videoHeight || undefined,
+          shortcode: shortcode || undefined,
+          permalink:
+            anchor?.href ||
+            (shortcode
+              ? `https://www.tiktok.com/@_/video/${encodeURIComponent(shortcode)}`
+              : undefined),
+          discoveredAt: now,
+          source: 'dom',
+        });
+      }
+
+      if (discovered.length > 0) {
+        this.ingestCapturedItems(discovered);
+      }
+      return;
+    }
 
     if (ctx.platform === 'instagram') {
       const igImgs = document.querySelectorAll<HTMLImageElement>(

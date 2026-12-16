@@ -10,7 +10,7 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import { t } from '@shared/i18n';
+import { t, type TranslationKey } from '@shared/i18n';
 import type {
   BatchJobState,
   DownloadTask,
@@ -59,13 +59,11 @@ const INITIAL_BATCH_JOB: BatchJobState = {
   updatedAt: Date.now(),
 };
 
-const GUARD_REASON_KEY_MAP: Record<
-  GuardReason,
-  'guardReasonRateLimit' | 'guardReasonCheckpoint' | 'guardReasonLoginWall'
-> = {
+const GUARD_REASON_KEY_MAP: Record<GuardReason, TranslationKey> = {
   rate_limit_429: 'guardReasonRateLimit',
   checkpoint: 'guardReasonCheckpoint',
   login_wall: 'guardReasonLoginWall',
+  captcha: 'guardCaptcha',
 };
 
 export const App: React.FC = () => {
@@ -83,7 +81,7 @@ export const App: React.FC = () => {
   const [historySummaries, setHistorySummaries] = useState<PageHistorySummary[]>([]);
 
   const [scanFilter, setScanFilter] = useState<ScanFilter>({
-    mediaTypes: ['photo', 'video', 'reel'],
+    mediaTypes: ['photo', 'video', 'reel', 'audio'],
     skipDownloaded: true,
     maxItems: 200,
   });
@@ -362,6 +360,11 @@ export const App: React.FC = () => {
     await chrome.tabs.create({ url: 'https://www.instagram.com' });
   };
 
+  const handleOpenTikTok = async () => {
+    if (typeof chrome === 'undefined' || !chrome.tabs) return;
+    await chrome.tabs.create({ url: 'https://www.tiktok.com' });
+  };
+
   const resolveTabIdOrError = async (): Promise<number | null> => {
     const tabId = activeTabIdRef.current ?? (await getActiveTabId());
     if (tabId === undefined) {
@@ -604,6 +607,7 @@ export const App: React.FC = () => {
         onJumpToTab={handleJumpToTab}
         onOpenFacebook={handleOpenFacebook}
         onOpenInstagram={handleOpenInstagram}
+        onOpenTikTok={handleOpenTikTok}
       />
 
       {/* Guard Alert Banner */}
@@ -623,10 +627,16 @@ export const App: React.FC = () => {
                   className={`rounded px-1.5 py-0.2 text-[9px] font-bold text-white uppercase ${
                     guardAlert.platform === 'instagram'
                       ? 'bg-gradient-to-r from-pink-500 to-amber-500'
-                      : 'bg-blue-600'
+                      : guardAlert.platform === 'tiktok'
+                        ? 'bg-slate-950 ring-1 ring-cyan-400/70 shadow-[1px_1px_0_0_#f43f5e]'
+                        : 'bg-blue-600'
                   }`}
                 >
-                  {guardAlert.platform === 'instagram' ? 'IG' : 'FB'}
+                  {guardAlert.platform === 'instagram'
+                    ? 'IG'
+                    : guardAlert.platform === 'tiktok'
+                      ? 'TT'
+                      : 'FB'}
                 </span>
                 {guardAlert.statusCode && (
                   <span className="rounded bg-amber-200/80 px-1.5 py-0.2 font-mono text-[9px] font-semibold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200">

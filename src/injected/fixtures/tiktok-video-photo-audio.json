@@ -1,0 +1,120 @@
+{
+  "itemList": [
+    {
+      "id": "741001001001001",
+      "desc": "Kyoto morning train view #travel",
+      "createTime": 1740300000,
+      "author": {
+        "id": "88001122",
+        "uniqueId": "demo_creator",
+        "nickname": "Demo Creator"
+      },
+      "video": {
+        "id": "741001001001001",
+        "duration": 19,
+        "width": 1080,
+        "height": 1920,
+        "cover": "https://p16-sign-sg.tiktokcdn.com/obj/tos-alisg-p-0037/video_cover_demo.jpeg?x-expires=1740400000",
+        "originCover": "https://p16-sign-sg.tiktokcdn.com/obj/tos-alisg-p-0037/video_origin_cover.jpeg",
+        "playAddr": "https://v16-webapp-prime.tiktok.com/video/tos/alisg/fallback_720.mp4?a=1",
+        "bitrateInfo": [
+          {
+            "GearName": "lower_540_0",
+            "Bitrate": 620000,
+            "CodecType": "h264",
+            "PlayAddr": {
+              "UrlList": [
+                "https://v16-webapp-prime.tiktok.com/video/tos/alisg/kyoto_540_h264.mp4?a=1&b=540",
+                "https://v19-webapp-prime.tiktok.com/video/tos/alisg/kyoto_540_h264_mirror.mp4?a=1&b=540"
+              ],
+              "Width": 540,
+              "Height": 960
+            }
+          },
+          {
+            "GearName": "normal_1080_0",
+            "Bitrate": 2150000,
+            "CodecType": "h264",
+            "PlayAddr": {
+              "UrlList": [
+                "https://v16-webapp-prime.tiktok.com/video/tos/alisg/kyoto_1080_h264.mp4?a=1&b=1080"
+              ],
+              "Width": 1080,
+              "Height": 1920
+            }
+          },
+          {
+            "GearName": "bytevc1_1080_0",
+            "Bitrate": 2650000,
+            "CodecType": "bytevc1",
+            "PlayAddr": {
+              "UrlList": [
+                "https://v16-webapp-prime.tiktok.com/video/tos/alisg/kyoto_1080_hevc.mp4?a=1&b=hevc"
+              ],
+              "Width": 1080,
+              "Height": 1920
+            }
+          }
+        ]
+      },
+      "music": {
+        "id": "990011223344",
+        "title": "Lofi Train Ambience",
+        "authorName": "Demo Soundscapes",
+        "duration": 22,
+        "playUrl": "https://sf16-ies-music-sg.tiktokcdn.com/obj/ies-music-aiso/lofi_train_ambience.mp3?x-expires=1740400000",
+        "coverLarge": "https://p16-sign-sg.tiktokcdn.com/aweme/1080x1080/music_cover_large.jpeg"
+      }
+    },
+    {
+      "id": "742002002002002",
+      "desc": "Autumn temple photo carousel",
+      "createTime": 1740310000,
+      "author": {
+        "id": "88001122",
+        "uniqueId": "demo_creator",
+        "nickname": "Demo Creator"
+      },
+      "imagePost": {
+        "images": [
+          {
+            "imageURL": {
+              "urlList": [
+                "https://p16-sign-sg.tiktokcdn.com/tos-alisg-i-photomode-sg/temple_slide_1.jpeg?x-expires=1740400000",
+                "https://p19-sign-sg.tiktokcdn.com/tos-alisg-i-photomode-sg/temple_slide_1_b.jpeg?x-expires=1740400000"
+              ]
+            },
+            "imageWidth": 1080,
+            "imageHeight": 1440
+          },
+          {
+            "imageURL": {
+              "urlList": [
+                "https://p16-sign-sg.tiktokcdn.com/tos-alisg-i-photomode-sg/temple_slide_2.webp?x-expires=1740400000"
+              ]
+            },
+            "imageWidth": 1080,
+            "imageHeight": 1440
+          },
+          {
+            "imageURL": {
+              "urlList": [
+                "https://p16-sign-sg.tiktokcdn.com/tos-alisg-i-photomode-sg/temple_slide_3.jpeg?x-expires=1740400000"
+              ]
+            },
+            "imageWidth": 1440,
+            "imageHeight": 1920
+          }
+        ]
+      },
+      "music": {
+        "id": "990055667788",
+        "title": "Bamboo Flute Acoustic",
+        "authorName": "Kyoto Ensemble",
+        "duration": 30,
+        "playUrl": "https://sf16-ies-music-sg.tiktokcdn.com/obj/ies-music-aiso/bamboo_flute.mp3?x-expires=1740400000",
+        "coverMedium": "https://p16-sign-sg.tiktokcdn.com/aweme/720x720/music_flute_med.jpeg"
+      }
+    }
+  ]
+}

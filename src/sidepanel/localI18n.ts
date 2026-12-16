@@ -7,17 +7,21 @@ export interface LocalSidepanelStrings {
   tabSettings: string;
   openFacebookBtn: string;
   openInstagramBtn: string;
+  openTikTokBtn: string;
   quickJumpLabel: string;
   quickJumpPhotos: string;
   quickJumpVideos: string;
   quickJumpReels: string;
   quickJumpPosts: string;
   quickJumpTagged: string;
+  tiktokProfileLink: string;
+  tiktokQuickHint: string;
   scanFiltersTitle: string;
   mediaTypesLabel: string;
   typePhoto: string;
   typeVideo: string;
   typeReel: string;
+  typeAudio: string;
   dateRangeLabel: string;
   dateFromLabel: string;
   dateToLabel: string;
@@ -52,6 +56,7 @@ export interface LocalSidepanelStrings {
   photosCountLabel: string;
   videosCountLabel: string;
   reelsCountLabel: string;
+  audioCountLabel: string;
   themeLight: string;
   themeDark: string;
   enqueuedSuccessToast: string;
@@ -88,17 +93,21 @@ const en: LocalSidepanelStrings = {
   tabSettings: 'Settings',
   openFacebookBtn: 'Open Facebook',
   openInstagramBtn: 'Open Instagram',
+  openTikTokBtn: 'Open TikTok',
   quickJumpLabel: 'Jump to:',
   quickJumpPhotos: 'Photos',
   quickJumpVideos: 'Videos',
   quickJumpReels: 'Reels',
   quickJumpPosts: 'Posts',
   quickJumpTagged: 'Tagged',
+  tiktokProfileLink: 'TikTok Profile',
+  tiktokQuickHint: 'Scroll feed or open a post to capture HD MP4 & audio.',
   scanFiltersTitle: 'Scan Filters',
   mediaTypesLabel: 'Media types',
   typePhoto: 'Photo',
   typeVideo: 'Video',
   typeReel: 'Reel',
+  typeAudio: 'Audio',
   dateRangeLabel: 'Date range',
   dateFromLabel: 'From',
   dateToLabel: 'To',
@@ -134,6 +143,7 @@ const en: LocalSidepanelStrings = {
   photosCountLabel: '{count} photos',
   videosCountLabel: '{count} videos',
   reelsCountLabel: '{count} reels',
+  audioCountLabel: '{count} audio',
   themeLight: 'Light mode',
   themeDark: 'Dark mode',
   enqueuedSuccessToast: 'Added {count} items to download queue',
@@ -157,7 +167,7 @@ const en: LocalSidepanelStrings = {
   batchFilterSummary: 'Active batch filters',
   batchMaxPerUrl: 'Max {count}/URL',
   batchSkipDownloadedShort: 'Skip saved',
-  batchEmptyListHint: 'Paste Facebook or Instagram URLs above and click Start Batch to scan sequentially.',
+  batchEmptyListHint: 'Paste Facebook, Instagram, or TikTok URLs above and click Start Batch to scan sequentially.',
   batchResultsHeading: 'URL Queue ({count})',
   batchDiscoveredItems: '{count} found',
   batchEnqueuedItems: '{count} queued',
@@ -170,17 +180,21 @@ const vi: LocalSidepanelStrings = {
   tabSettings: 'Cài đặt',
   openFacebookBtn: 'Mở Facebook',
   openInstagramBtn: 'Mở Instagram',
+  openTikTokBtn: 'Mở TikTok',
   quickJumpLabel: 'Chuyển nhanh:',
   quickJumpPhotos: 'Ảnh',
   quickJumpVideos: 'Video',
   quickJumpReels: 'Reels',
   quickJumpPosts: 'Bài viết',
   quickJumpTagged: 'Gắn thẻ',
+  tiktokProfileLink: 'Trang TikTok',
+  tiktokQuickHint: 'Cuộn trang hoặc mở video/ảnh để bắt HD MP4 & âm thanh.',
   scanFiltersTitle: 'Bộ lọc quét',
   mediaTypesLabel: 'Loại media',
   typePhoto: 'Ảnh',
   typeVideo: 'Video',
   typeReel: 'Reel',
+  typeAudio: 'Âm thanh',
   dateRangeLabel: 'Khoảng ngày',
   dateFromLabel: 'Từ',
   dateToLabel: 'Đến',
@@ -216,6 +230,7 @@ const vi: LocalSidepanelStrings = {
   photosCountLabel: '{count} ảnh',
   videosCountLabel: '{count} video',
   reelsCountLabel: '{count} reels',
+  audioCountLabel: '{count} âm thanh',
   themeLight: 'Giao diện sáng',
   themeDark: 'Giao diện tối',
   enqueuedSuccessToast: 'Đã thêm {count} mục vào hàng đợi',
@@ -239,7 +254,7 @@ const vi: LocalSidepanelStrings = {
   batchFilterSummary: 'Bộ lọc quét lô',
   batchMaxPerUrl: 'Tối đa {count}/URL',
   batchSkipDownloadedShort: 'Bỏ qua đã tải',
-  batchEmptyListHint: 'Dán các URL Facebook hoặc Instagram ở trên rồi bấm Bắt đầu quét lô để quét tuần tự.',
+  batchEmptyListHint: 'Dán các URL Facebook, Instagram hoặc TikTok ở trên rồi bấm Bắt đầu quét lô để quét tuần tự.',
   batchResultsHeading: 'Danh sách URL ({count})',
   batchDiscoveredItems: '{count} tìm thấy',
   batchEnqueuedItems: '{count} vào hàng đợi',

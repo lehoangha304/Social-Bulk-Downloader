@@ -13,6 +13,7 @@ import {
   Filter,
   Image as ImageIcon,
   Loader2,
+  Music,
   Pause,
   Play,
   RotateCcw,
@@ -134,14 +135,16 @@ export const ScanTab: React.FC<ScanTabProps> = ({
     let photo = 0;
     let video = 0;
     let reel = 0;
+    let audio = 0;
     let newCount = 0;
     for (const item of items) {
       if (item.type === 'photo') photo += 1;
       else if (item.type === 'video') video += 1;
       else if (item.type === 'reel') reel += 1;
+      else if (item.type === 'audio') audio += 1;
       if (!isDownloadedItem(item)) newCount += 1;
     }
-    return { total: items.length, photo, video, reel, newCount };
+    return { total: items.length, photo, video, reel, audio, newCount };
   }, [items, downloadedSet]);
 
   const filteredItems = useMemo(() => {
@@ -175,7 +178,17 @@ export const ScanTab: React.FC<ScanTabProps> = ({
         const matchesId = item.id.toLowerCase().includes(query);
         const matchesCaption = item.caption?.toLowerCase().includes(query) ?? false;
         const matchesAuthor = item.authorName?.toLowerCase().includes(query) ?? false;
-        if (!matchesId && !matchesCaption && !matchesAuthor) return false;
+        const matchesMusicTitle = item.musicTitle?.toLowerCase().includes(query) ?? false;
+        const matchesMusicAuthor = item.musicAuthor?.toLowerCase().includes(query) ?? false;
+        if (
+          !matchesId &&
+          !matchesCaption &&
+          !matchesAuthor &&
+          !matchesMusicTitle &&
+          !matchesMusicAuthor
+        ) {
+          return false;
+        }
       }
       return true;
     });
@@ -273,7 +286,7 @@ export const ScanTab: React.FC<ScanTabProps> = ({
               </span>
               {!filtersOpen && (
                 <span className="ml-1 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                  ({scanFilter.mediaTypes.length}/3 ·{' '}
+                  ({scanFilter.mediaTypes.length}/4 ·{' '}
                   {scanFilter.maxItems ?? uiText(language, 'maxItemsUnlimited')})
                 </span>
               )}
@@ -292,7 +305,7 @@ export const ScanTab: React.FC<ScanTabProps> = ({
                 <label className="mb-1 block text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   {uiText(language, 'mediaTypesLabel')}
                 </label>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                   <MediaTypeToggle
                     active={scanFilter.mediaTypes.includes('photo')}
                     icon={<ImageIcon className="h-3.5 w-3.5" />}
@@ -310,6 +323,12 @@ export const ScanTab: React.FC<ScanTabProps> = ({
                     icon={<Clapperboard className="h-3.5 w-3.5" />}
                     label={uiText(language, 'typeReel')}
                     onClick={() => toggleMediaType('reel')}
+                  />
+                  <MediaTypeToggle
+                    active={scanFilter.mediaTypes.includes('audio')}
+                    icon={<Music className="h-3.5 w-3.5" />}
+                    label={t(language, 'filterAudio')}
+                    onClick={() => toggleMediaType('audio')}
                   />
                 </div>
               </div>
@@ -596,6 +615,7 @@ export const ScanTab: React.FC<ScanTabProps> = ({
                 { id: 'photo', label: `${t(language, 'filterPhotos')} (${counts.photo})` },
                 { id: 'video', label: `${t(language, 'filterVideos')} (${counts.video})` },
                 { id: 'reel', label: `${t(language, 'filterReels')} (${counts.reel})` },
+                { id: 'audio', label: `${t(language, 'filterAudio')} (${counts.audio})` },
               ] as const
             ).map((chip) => (
               <button
@@ -840,9 +860,14 @@ const MediaCard: React.FC<MediaCardProps> = ({
       <ImageIcon className="h-3 w-3" />
     ) : item.type === 'reel' ? (
       <Clapperboard className="h-3 w-3" />
+    ) : item.type === 'audio' ? (
+      <Music className="h-3 w-3" />
     ) : (
       <Film className="h-3 w-3" />
     );
+
+  const isAudioCard = item.type === 'audio';
+  const audioLabel = item.musicTitle || item.caption || item.id.slice(0, 12);
 
   return (
     <div
@@ -862,14 +887,45 @@ const MediaCard: React.FC<MediaCardProps> = ({
       }`}
     >
       {previewSrc && !imgError ? (
-        <img
-          src={previewSrc}
-          alt={item.caption || item.id}
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => setImgError(true)}
-          className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.03]"
-        />
+        <>
+          <img
+            src={previewSrc}
+            alt={item.musicTitle || item.caption || item.id}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setImgError(true)}
+            className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.03]"
+          />
+          {isAudioCard && (item.musicTitle || item.musicAuthor) && (
+            <div className="pointer-events-none absolute right-1.5 bottom-7 left-1.5 rounded-md bg-black/70 px-1.5 py-1 text-white backdrop-blur-xs">
+              <div className="flex items-center gap-1">
+                <Music className="h-2.5 w-2.5 shrink-0 text-cyan-300" />
+                <span className="truncate text-[10px] font-semibold leading-tight">
+                  {audioLabel}
+                </span>
+              </div>
+              {item.musicAuthor && (
+                <div className="truncate pl-3.5 text-[9px] text-slate-300">
+                  {item.musicAuthor}
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      ) : isAudioCard ? (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-gradient-to-br from-slate-900 via-cyan-950 to-rose-950 px-2.5 text-center text-white">
+          <div className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 ring-1 ring-cyan-400/40">
+            <Music className="h-5 w-5 text-cyan-300" />
+          </div>
+          <span className="line-clamp-2 max-w-full text-[10px] font-semibold leading-tight text-white">
+            {audioLabel}
+          </span>
+          {item.musicAuthor && (
+            <span className="max-w-full truncate text-[9px] text-cyan-200/80">
+              {item.musicAuthor}
+            </span>
+          )}
+        </div>
       ) : (
         <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500">
           {item.type === 'photo' ? (

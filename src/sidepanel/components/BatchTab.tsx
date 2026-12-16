@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   Link2,
   Loader2,
+  Music,
   Pause,
   Play,
   Square,
@@ -240,12 +241,13 @@ export const BatchTab: React.FC<BatchTabProps> = ({
           </div>
 
           {/* Media types */}
-          <div className="grid grid-cols-3 gap-1">
+          <div className="grid grid-cols-2 gap-1 sm:grid-cols-4">
             {(
               [
                 { type: 'photo' as MediaType, icon: <ImageIcon className="h-3 w-3" />, label: uiText(language, 'typePhoto') },
                 { type: 'video' as MediaType, icon: <Film className="h-3 w-3" />, label: uiText(language, 'typeVideo') },
                 { type: 'reel' as MediaType, icon: <Clapperboard className="h-3 w-3" />, label: uiText(language, 'typeReel') },
+                { type: 'audio' as MediaType, icon: <Music className="h-3 w-3" />, label: uiText(language, 'typeAudio') },
               ] as const
             ).map((opt) => {
               const selected = scanFilter.mediaTypes.includes(opt.type);
@@ -432,6 +434,7 @@ interface BatchEntryCardProps {
 const BatchEntryCard: React.FC<BatchEntryCardProps> = ({ entry, language }) => {
   const platform = entry.platform ?? inferPlatformFromUrl(entry.url);
   const isInstagram = platform === 'instagram';
+  const isTikTok = platform === 'tiktok';
   const statusMeta = URL_STATUS_META[entry.status];
 
   const statusLabel =
@@ -447,10 +450,12 @@ const BatchEntryCard: React.FC<BatchEntryCardProps> = ({ entry, language }) => {
             className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white uppercase ${
               isInstagram
                 ? 'bg-gradient-to-r from-pink-500 to-amber-500'
-                : 'bg-blue-600'
+                : isTikTok
+                  ? 'bg-slate-950 ring-1 ring-cyan-400/75 shadow-[1.5px_1.5px_0_0_#f43f5e]'
+                  : 'bg-blue-600'
             }`}
           >
-            {isInstagram ? 'IG' : 'FB'}
+            {isInstagram ? 'IG' : isTikTok ? 'TT' : 'FB'}
           </span>
 
           <a

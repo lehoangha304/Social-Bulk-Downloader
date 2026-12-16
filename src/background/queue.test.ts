@@ -86,6 +86,22 @@ describe('Photo full-res resolver', () => {
         }),
       ),
     ).toBe(false);
+    expect(
+      shouldResolveFullResPhoto(
+        makePhotoItem({
+          platform: 'tiktok',
+          permalink: 'https://www.tiktok.com/@creator/photo/7300000000000001',
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      shouldResolveFullResPhoto(
+        makePhotoItem({
+          platform: undefined,
+          permalink: 'https://www.tiktok.com/@creator/photo/7300000000000002',
+        }),
+      ),
+    ).toBe(false);
   });
 
   it('extracts highest-res viewer_image URI from HTML hydration JSON with XSSI prefix', () => {
@@ -664,5 +680,214 @@ describe('Expired media item refresher', () => {
     await expect(refreshExpiredMediaItem(igReel, rateLimitedFetch)).rejects.toBeInstanceOf(
       GuardDetectedError,
     );
+  });
+
+  it('respects tiktokCodecPreference (h264_first vs highest_bitrate) and downloads TikTok audio as .mp3', async () => {
+    const h264Urls: string[] = [];
+    const h264Harness = createHarness(
+      {
+        concurrency: 1,
+        downloadDelayMs: 0,
+        tiktokCodecPreference: 'h264_first',
+      },
+      {
+        getPageContext: () => ({
+          platform: 'tiktok',
+          pageKey: 'tt_creator',
+          pageName: '@creator',
+        }),
+        startDownload: async (opts) => {
+          h264Urls.push(opts.url);
+        },
+      },
+    );
+
+    const ttVideo: MediaItem = {
+      id: '735000111222333',
+      platform: 'tiktok',
+      type: 'video',
+      pageKey: 'tt_creator',
+      pageName: '@creator',
+      url: 'https://v16-webapp-prime.tiktokcdn.com/video/h264_1080.mp4',
+      hdUrl: 'https://v16-webapp-prime.tiktokcdn.com/video/h264_1080.mp4',
+      sdUrl: 'https://v16-webapp-prime.tiktokcdn.com/video/h264_540.mp4',
+      hevcUrl: 'https://v16-webapp-prime.tiktokcdn.com/video/bytevc1_1080.mp4',
+      discoveredAt: 1_700_000_000_000,
+      source: 'network',
+    };
+
+    h264Harness.manager.enqueue([ttVideo]);
+    await flushQueueWork(6);
+    expect(h264Urls).toEqual(['https://v16-webapp-prime.tiktokcdn.com/video/h264_1080.mp4']);
+
+    const hevcUrls: string[] = [];
+    const hevcHarness = createHarness(
+      {
+        concurrency: 1,
+        downloadDelayMs: 0,
+        tiktokCodecPreference: 'highest_bitrate',
+      },
+      {
+        getPageContext: () => ({
+          platform: 'tiktok',
+          pageKey: 'tt_creator',
+          pageName: '@creator',
+        }),
+        startDownload: async (opts) => {
+          hevcUrls.push(opts.url);
+        },
+      },
+    );
+
+    hevcHarness.manager.enqueue([ttVideo]);
+    await flushQueueWork(6);
+    expect(hevcUrls).toEqual(['https://v16-webapp-prime.tiktokcdn.com/video/bytevc1_1080.mp4']);
+
+    // TikTok companion audio item -> .mp3 filename & direct download
+    const audioDownloads: Array<{ url: string; filename: string }> = [];
+    const audioHarness = createHarness(
+      {
+        concurrency: 1,
+        downloadDelayMs: 0,
+      },
+      {
+        getPageContext: () => ({
+          platform: 'tiktok',
+          pageKey: 'tt_creator',
+          pageName: '@creator',
+        }),
+        startDownload: async (opts) => {
+          audioDownloads.push({ url: opts.url, filename: opts.filename });
+        },
+      },
+    );
+
+    const ttAudio: MediaItem = {
+      id: 'tt_audio_987654',
+      platform: 'tiktok',
+      type: 'audio',
+      pageKey: 'tt_creator',
+      pageName: '@creator',
+      url: 'https://sf16-ies-music-va.tiktokcdn.com/obj/tos-maliva-ve-2774/track.mp3',
+      hdUrl: 'https://sf16-ies-music-va.tiktokcdn.com/obj/tos-maliva-ve-2774/track.mp3',
+      shortcode: '735000111222333',
+      musicTitle: 'Original Sound',
+      musicAuthor: 'creator',
+      discoveredAt: 1_700_000_000_000,
+      source: 'network',
+    };
+
+    const [audioTask] = audioHarness.manager.enqueue([ttAudio]);
+    expect(audioTask.filename).toMatch(/^tt_creator\/audio\/\d{4}-\d{2}-\d{2}_tt_audio_987654\.mp3$/);
+    await flushQueueWork(6);
+    expect(audioDownloads).toEqual([
+      {
+        url: 'https://sf16-ies-music-va.tiktokcdn.com/obj/tos-maliva-ve-2774/track.mp3',
+        filename: audioTask.filename,
+      },
+    ]);
+    expect(audioHarness.manager.getTasks()[0].status).toBe('completed');
+  });
+
+  it('refreshes expired TikTok video URL from __UNIVERSAL_DATA_FOR_REHYDRATION__ HTML and detects CAPTCHA guard', async () => {
+    const expiredTikTokVideo: MediaItem = {
+      id: '7388899900011122',
+      platform: 'tiktok',
+      type: 'video',
+      pageKey: 'tt_creator',
+      pageName: '@creator',
+      shortcode: '7388899900011122',
+      permalink: 'https://www.tiktok.com/@creator/video/7388899900011122',
+      url: 'https://v16-webapp-prime.tiktokcdn.com/expired_h264.mp4',
+      hdUrl: 'https://v16-webapp-prime.tiktokcdn.com/expired_h264.mp4',
+      hevcUrl: 'https://v16-webapp-prime.tiktokcdn.com/expired_hevc.mp4',
+      discoveredAt: 1_700_000_000_000,
+      source: 'network',
+    };
+
+    const rehydrationPayload = {
+      __DEFAULT_SCOPE__: {
+        'webapp.video-detail': {
+          itemInfo: {
+            itemStruct: {
+              id: '7388899900011122',
+              desc: 'Fresh TikTok clip',
+              createTime: 1_710_000_000,
+              author: {
+                uniqueId: 'creator',
+                nickname: 'Creator',
+              },
+              video: {
+                duration: 15,
+                width: 1080,
+                height: 1920,
+                cover: 'https://p16-sign.tiktokcdn-us.com/fresh_cover.jpg',
+                bitrateInfo: [
+                  {
+                    Bitrate: 1_500_000,
+                    CodecType: 'h264',
+                    GearName: 'normal_1080_0',
+                    PlayAddr: {
+                      Width: 1080,
+                      Height: 1920,
+                      UrlList: ['https://v16-webapp-prime.tiktokcdn.com/fresh_h264_1080.mp4'],
+                    },
+                  },
+                  {
+                    Bitrate: 2_400_000,
+                    CodecType: 'bytevc1',
+                    GearName: 'adapt_bytevc1_1080_1',
+                    PlayAddr: {
+                      Width: 1080,
+                      Height: 1920,
+                      UrlList: ['https://v16-webapp-prime.tiktokcdn.com/fresh_hevc_1080.mp4'],
+                    },
+                  },
+                ],
+              },
+              music: {
+                id: '555444333',
+                title: 'Fresh Beat',
+                authorName: 'DJ Fresh',
+                duration: 15,
+                playUrl: 'https://sf16-ies-music-va.tiktokcdn.com/fresh_audio.mp3',
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const ttFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<!doctype html><html><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify(
+          rehydrationPayload,
+        )}</script></body></html>`,
+        { status: 200 },
+      ),
+    );
+
+    const refreshed = await refreshExpiredMediaItem(expiredTikTokVideo, ttFetch);
+    expect(ttFetch).toHaveBeenCalledWith(
+      'https://www.tiktok.com/@creator/video/7388899900011122',
+      expect.objectContaining({ credentials: 'include' }),
+    );
+    expect(refreshed?.hdUrl).toBe('https://v16-webapp-prime.tiktokcdn.com/fresh_h264_1080.mp4');
+    expect(refreshed?.hevcUrl).toBe('https://v16-webapp-prime.tiktokcdn.com/fresh_hevc_1080.mp4');
+
+    const captchaFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        '<html><body><div id="captcha-verify-container-main-page"></div></body></html>',
+        { status: 200 },
+      ),
+    );
+
+    await expect(refreshExpiredMediaItem(expiredTikTokVideo, captchaFetch)).rejects.toMatchObject({
+      name: 'GuardDetectedError',
+      alert: {
+        reason: 'captcha',
+        platform: 'tiktok',
+      },
+    });
   });
 });

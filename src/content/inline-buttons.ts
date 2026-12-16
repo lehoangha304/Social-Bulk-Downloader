@@ -12,6 +12,7 @@ const STYLE_ELEMENT_ID = 'fb-bd-inline-styles';
 const ATTACHED_ATTR = 'data-fb-bd-attached';
 const CAROUSEL_ATTR = 'data-fb-bd-carousel-btn';
 const CAROUSEL_ATTACHED_ATTR = 'data-fb-bd-carousel-attached';
+const AUDIO_ATTR = 'data-fb-bd-audio-btn';
 const BUTTON_CLASS = 'fb-bd-inline-btn';
 
 const FBID_QUERY_RE = /[?&](?:fbid|v|story_fbid)=(\d{5,})/;
@@ -19,7 +20,17 @@ const PHOTOS_PATH_ID_RE = /\/photos\/(?:[^/]+\/)?(\d{5,})(?:\/|\?|$)/;
 const REEL_PATH_ID_RE = /\/reels?\/(\d{5,})(?:\/|\?|$)/;
 const VIDEOS_PATH_ID_RE = /\/videos\/(?:[^/]+\/)?(\d{5,})(?:\/|\?|$)/;
 const IG_SHORTCODE_RE = /\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]{5,})(?:\/|\?|$)/;
+const TIKTOK_ID_RE = /\/(?:video|photo)\/(\d{6,})/;
 const TINY_THUMB_URL_RE = /(?:[/_][sp](?:24|32|40|48|50|60|64|72|80|96|100|112|120|150)x\d+|emoji\.php|\/images\/emoji)/i;
+const ALLOWED_MEDIA_IMG_HOSTS = [
+  'fbcdn.net',
+  'cdninstagram.com',
+  'tiktokcdn.com',
+  'tiktokcdn-us.com',
+  'tiktokv.com',
+  'ibytedtos.com',
+  'muscdn.com',
+];
 
 export function hashFallbackId(input: string): string {
   let hash = 2166136261;
@@ -56,13 +67,23 @@ export function extractIgShortcodeFromUrl(urlStr?: string | null): string | null
   return match ? match[1] : null;
 }
 
+export function extractTikTokIdFromUrl(urlStr?: string | null): string | null {
+  if (!urlStr) return null;
+  const match = TIKTOK_ID_RE.exec(urlStr);
+  return match ? match[1] : null;
+}
+
 export function isLikelyAvatarOrIcon(img: HTMLImageElement): boolean {
   const src = img.currentSrc || img.src || '';
-  if (!src || (!src.includes('fbcdn.net') && !src.includes('cdninstagram.com'))) return true;
+  const lowerSrc = src.toLowerCase();
+  if (!src || !ALLOWED_MEDIA_IMG_HOSTS.some((host) => lowerSrc.includes(host))) {
+    return true;
+  }
   if (TINY_THUMB_URL_RE.test(src)) return true;
 
   const alt = (img.alt || '').toLowerCase();
   if (alt.includes('profile picture')) return true;
+  if (img.closest('[data-e2e*="avatar" i]')) return true;
 
   const w = img.naturalWidth || img.clientWidth || 0;
   const h = img.naturalHeight || img.clientHeight || 0;
@@ -82,6 +103,10 @@ function getCheckSvg(): string {
 
 function getSpinnerSvg(): string {
   return `<svg class="fb-bd-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
+}
+
+function getMusicSvg(): string {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`;
 }
 
 function ensureInlineStyles(): void {
@@ -138,6 +163,25 @@ function ensureInlineStyles(): void {
       bottom: auto;
       right: auto;
     }
+    .${BUTTON_CLASS}[data-variant="audio"],
+    .${BUTTON_CLASS}[${AUDIO_ATTR}="1"] {
+      top: 12px;
+      right: 122px;
+      padding: 6px 9px;
+      background: rgba(15, 23, 42, 0.86);
+      border-color: rgba(244, 63, 94, 0.45);
+    }
+    .${BUTTON_CLASS}[data-variant="audio"][data-audio-anchor="photo"],
+    .${BUTTON_CLASS}[${AUDIO_ATTR}="1"][data-audio-anchor="photo"] {
+      top: auto;
+      bottom: 16px;
+      right: 122px;
+    }
+    .${BUTTON_CLASS}[data-variant="audio"]:hover,
+    .${BUTTON_CLASS}[${AUDIO_ATTR}="1"]:hover {
+      background: rgba(225, 29, 72, 0.92);
+      border-color: rgba(253, 164, 175, 0.7);
+    }
     .${BUTTON_CLASS}[data-state="busy"] {
       background: rgba(37, 99, 235, 0.9);
       cursor: wait;
@@ -176,11 +220,13 @@ export interface InlineButtonManagerOptions {
   getPageContext: () => PageContext;
   lookupMediaItem: (query: MediaLookupQuery) => MediaItem | null;
   lookupCarouselSlides?: (shortcode: string) => MediaItem[];
+  lookupTikTokAudioItem?: (shortcode: string) => MediaItem | null;
   resolveInstagramShortcode?: (
     shortcode: string,
     preferredType?: MediaType,
   ) => Promise<MediaItem | null>;
   resolveInstagramShortcodeAll?: (shortcode: string) => Promise<MediaItem[]>;
+  resolveTikTokShortcodeAll?: (shortcode: string) => Promise<MediaItem[]>;
   sendDownloadSingle: (
     item: MediaItem,
     pageContext: PageContext,
@@ -194,12 +240,14 @@ export interface InlineButtonManagerOptions {
 interface CreateButtonOptions {
   isCarousel?: boolean;
   carouselCount?: number;
+  isAudio?: boolean;
+  audioAnchor?: 'video' | 'photo';
   shortcode?: string | null;
 }
 
 /**
- * Attaches unobtrusive quick-download buttons on Facebook & Instagram Photo Lightbox views,
- * Stories viewers, Instagram multi-slide Carousels, and Reels / Video players via a throttled MutationObserver.
+ * Attaches unobtrusive quick-download buttons on Facebook, Instagram, and TikTok Photo viewers,
+ * Stories viewers, multi-slide Carousels, companion Audio tracks, and Reels / Video players via a throttled MutationObserver.
  */
 export class InlineButtonManager {
   private readonly getLanguage: () => LanguageCode;
@@ -208,11 +256,15 @@ export class InlineButtonManager {
     query: MediaLookupQuery,
   ) => MediaItem | null;
   private readonly lookupCarouselSlides?: (shortcode: string) => MediaItem[];
+  private readonly lookupTikTokAudioItem?: (shortcode: string) => MediaItem | null;
   private readonly resolveInstagramShortcode?: (
     shortcode: string,
     preferredType?: MediaType,
   ) => Promise<MediaItem | null>;
   private readonly resolveInstagramShortcodeAll?: (
+    shortcode: string,
+  ) => Promise<MediaItem[]>;
+  private readonly resolveTikTokShortcodeAll?: (
     shortcode: string,
   ) => Promise<MediaItem[]>;
   private readonly sendDownloadSingle: (
@@ -233,8 +285,10 @@ export class InlineButtonManager {
     this.getPageContext = options.getPageContext;
     this.lookupMediaItem = options.lookupMediaItem;
     this.lookupCarouselSlides = options.lookupCarouselSlides;
+    this.lookupTikTokAudioItem = options.lookupTikTokAudioItem;
     this.resolveInstagramShortcode = options.resolveInstagramShortcode;
     this.resolveInstagramShortcodeAll = options.resolveInstagramShortcodeAll;
+    this.resolveTikTokShortcodeAll = options.resolveTikTokShortcodeAll;
     this.sendDownloadSingle = options.sendDownloadSingle;
     this.sendEnqueueDownloads = options.sendEnqueueDownloads;
   }
@@ -287,6 +341,7 @@ export class InlineButtonManager {
     this.attachPhotoViewerButtons();
     this.attachVideoAndReelButtons();
     this.attachCarouselButtons();
+    this.attachTikTokAudioButtons();
   }
 
   destroy(): void {
@@ -326,7 +381,49 @@ export class InlineButtonManager {
         Number.isFinite(parsed) && parsed > 1 ? parsed : undefined,
       );
     }
+    if (btn.getAttribute(AUDIO_ATTR) === '1') {
+      return t(lang, 'inlineDownloadAudio');
+    }
     return t(lang, 'inlineDownload');
+  }
+
+  private findTikTokShortcode(el: HTMLElement): string | null {
+    const dataVideoId =
+      el.getAttribute('data-video-id') ||
+      el.closest('[data-video-id]')?.getAttribute('data-video-id');
+    if (dataVideoId && /^\d{6,}$/.test(dataVideoId)) {
+      return dataVideoId;
+    }
+
+    const innerLink = el.querySelector<HTMLAnchorElement>(
+      'a[href*="/video/"], a[href*="/photo/"]',
+    );
+    const fromInner = extractTikTokIdFromUrl(innerLink?.href);
+    if (fromInner) return fromInner;
+
+    const closestLink = el.closest<HTMLAnchorElement>(
+      'a[href*="/video/"], a[href*="/photo/"]',
+    );
+    const fromClosest = extractTikTokIdFromUrl(closestLink?.href);
+    if (fromClosest) return fromClosest;
+
+    let current: HTMLElement | null = el;
+    while (current) {
+      const postCard: HTMLElement | null = current.closest<HTMLElement>(
+        '[data-e2e="browse-video"], [data-e2e="feed-video"], [data-e2e="detail-photo"], [data-e2e="user-post-item"], article, div[role="dialog"], div[class*="DivItemContainer" i], div[class*="DivContentContainer" i]',
+      );
+      if (!postCard) break;
+      const cardLink = postCard.querySelector<HTMLAnchorElement>(
+        'a[href*="/video/"], a[href*="/photo/"]',
+      );
+      const fromCard = extractTikTokIdFromUrl(cardLink?.href);
+      if (fromCard) return fromCard;
+      current = postCard.parentElement;
+    }
+
+    return extractTikTokIdFromUrl(
+      typeof window !== 'undefined' ? window.location.href : null,
+    );
   }
 
   private attachPhotoViewerButtons(): void {
@@ -334,6 +431,36 @@ export class InlineButtonManager {
     const pathname =
       typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '';
     const isStoryRoute = this.isStoryContext();
+
+    if (ctx.platform === 'tiktok') {
+      const isPhotoRoute = pathname.includes('/photo/');
+      const selector = isPhotoRoute
+        ? '[data-e2e="detail-photo"] img, [data-e2e="browse-video"] img, [data-e2e="feed-video"] img, div[class*="DivPhotoContainer" i] img, main img, article img, div[role="dialog"] img'
+        : '[data-e2e="detail-photo"] img, [data-e2e="browse-video"] img, [data-e2e="feed-video"] img, div[class*="DivPhotoContainer" i] img';
+      const ttImgs = document.querySelectorAll<HTMLImageElement>(selector);
+      const seenImgs = new Set<HTMLImageElement>();
+      for (const img of ttImgs) {
+        if (seenImgs.has(img)) continue;
+        seenImgs.add(img);
+        if (img.closest('header, nav, [role="navigation"], [aria-hidden="true"]')) {
+          continue;
+        }
+        if (img.parentElement?.querySelector('video')) continue;
+        const playerCard = img.closest<HTMLElement>(
+          '[data-e2e="feed-video"], [data-e2e="browse-video"]',
+        );
+        if (playerCard?.querySelector('video')) continue;
+        const enclosingLink = img.closest<HTMLAnchorElement>('a[href]');
+        if (
+          enclosingLink?.href.includes('/video/') &&
+          !img.closest('[data-e2e="detail-photo"]')
+        ) {
+          continue;
+        }
+        this.tryAttachPhotoButton(img);
+      }
+      return;
+    }
 
     if (ctx.platform === 'instagram') {
       const igImgs = document.querySelectorAll<HTMLImageElement>(
@@ -411,7 +538,9 @@ export class InlineButtonManager {
     if (!container) return;
     if (
       container.getAttribute(ATTACHED_ATTR) === '1' ||
-      container.querySelector(`:scope > .${BUTTON_CLASS}:not([${CAROUSEL_ATTR}="1"])`)
+      container.querySelector(
+        `:scope > .${BUTTON_CLASS}:not([${CAROUSEL_ATTR}="1"]):not([${AUDIO_ATTR}="1"])`,
+      )
     ) {
       return;
     }
@@ -420,7 +549,34 @@ export class InlineButtonManager {
     container.setAttribute(ATTACHED_ATTR, '1');
 
     const btn = this.createButton('photo', async () => {
-      const item = this.resolvePhotoItem(img);
+      const ctx = this.getPageContext();
+      let item = this.resolvePhotoItem(img);
+      if (
+        ctx.platform === 'tiktok' &&
+        (!item || item.source === 'dom') &&
+        this.resolveTikTokShortcodeAll
+      ) {
+        const shortcode = this.findTikTokShortcode(img);
+        if (shortcode) {
+          const resolved = await this.resolveTikTokShortcodeAll(shortcode);
+          const src = img.currentSrc || img.src || '';
+          const matchedPhoto =
+            resolved.find(
+              (i) =>
+                i.type === 'photo' &&
+                (i.url === src || i.hdUrl === src || i.thumbnailUrl === src),
+            ) ||
+            resolved.find((i) => i.type === 'photo') ||
+            null;
+          if (matchedPhoto) {
+            item = matchedPhoto;
+          }
+          const audioItem = resolved.find((i) => i.type === 'audio');
+          if (audioItem) {
+            this.tryAttachTikTokAudioButton(container, shortcode, 'photo', audioItem);
+          }
+        }
+      }
       if (!item) return false;
       const resp = await this.sendDownloadSingle(item, this.getPageContext());
       return Boolean(resp?.ok);
@@ -430,6 +586,7 @@ export class InlineButtonManager {
   }
 
   private attachVideoAndReelButtons(): void {
+    const ctx = this.getPageContext();
     const seenContainers = new Set<HTMLElement>();
 
     const videoIdNodes = document.querySelectorAll<HTMLElement>(
@@ -438,6 +595,28 @@ export class InlineButtonManager {
     for (const node of videoIdNodes) {
       seenContainers.add(node);
       this.tryAttachVideoButton(node, node.querySelector('video'));
+    }
+
+    if (ctx.platform === 'tiktok') {
+      const ttWrappers = document.querySelectorAll<HTMLElement>(
+        'div[class*="DivVideoWrapper"], [data-e2e="browse-video"], [data-e2e="feed-video"]',
+      );
+      for (const node of ttWrappers) {
+        if (seenContainers.has(node)) continue;
+        const hasInnerWrapper =
+          !node.matches('div[class*="DivVideoWrapper"]') &&
+          Boolean(node.querySelector('div[class*="DivVideoWrapper"]'));
+        if (hasInnerWrapper) continue;
+        const video = node.querySelector('video');
+        if (
+          !video &&
+          node.querySelector('[data-e2e="detail-photo"], img')
+        ) {
+          continue;
+        }
+        seenContainers.add(node);
+        this.tryAttachVideoButton(node, video);
+      }
     }
 
     const videos = document.querySelectorAll<HTMLVideoElement>('video');
@@ -452,6 +631,13 @@ export class InlineButtonManager {
   private findVideoContainer(video: HTMLVideoElement): HTMLElement | null {
     const explicit = video.closest<HTMLElement>('div[data-video-id]');
     if (explicit) return explicit;
+
+    if (this.getPageContext().platform === 'tiktok') {
+      const ttContainer = video.closest<HTMLElement>(
+        'div[class*="DivVideoWrapper"], [data-e2e="browse-video"], [data-e2e="feed-video"]',
+      );
+      if (ttContainer) return ttContainer;
+    }
 
     let current: HTMLElement | null = video.parentElement;
     for (let depth = 0; depth < 4 && current; depth += 1) {
@@ -474,7 +660,11 @@ export class InlineButtonManager {
   ): void {
     if (
       container.getAttribute(ATTACHED_ATTR) === '1' ||
-      container.querySelector(`:scope > .${BUTTON_CLASS}:not([${CAROUSEL_ATTR}="1"])`)
+      container.querySelector(`[${ATTACHED_ATTR}="1"]`) ||
+      container.closest(`[${ATTACHED_ATTR}="1"]`) ||
+      container.querySelector(
+        `:scope > .${BUTTON_CLASS}:not([${CAROUSEL_ATTR}="1"]):not([${AUDIO_ATTR}="1"])`,
+      )
     ) {
       return;
     }
@@ -485,8 +675,9 @@ export class InlineButtonManager {
     container.setAttribute(ATTACHED_ATTR, '1');
 
     const btn = this.createButton('video', async () => {
+      const ctx = this.getPageContext();
       let item = this.resolveVideoItem(container, video);
-      if (!item && this.getPageContext().platform === 'instagram' && this.resolveInstagramShortcode) {
+      if (!item && ctx.platform === 'instagram' && this.resolveInstagramShortcode) {
         const href = typeof window !== 'undefined' ? window.location.href : '';
         const linkEl =
           container.querySelector<HTMLAnchorElement>('a[href*="/reel/"], a[href*="/reels/"], a[href*="/p/"]') ||
@@ -499,8 +690,28 @@ export class InlineButtonManager {
           const isReel =
             href.includes('/reel') ||
             Boolean(linkEl?.href.includes('/reel')) ||
-            this.getPageContext().tabType === 'reels';
+            ctx.tabType === 'reels';
           item = await this.resolveInstagramShortcode(shortcode, isReel ? 'reel' : 'video');
+        }
+      } else if (
+        (!item || item.source === 'dom') &&
+        ctx.platform === 'tiktok' &&
+        this.resolveTikTokShortcodeAll
+      ) {
+        const shortcode = this.findTikTokShortcode(container);
+        if (shortcode) {
+          const resolved = await this.resolveTikTokShortcodeAll(shortcode);
+          const resolvedPrimary =
+            resolved.find((i) => i.type === 'video' || i.type === 'reel') ||
+            resolved.find((i) => i.type === 'photo') ||
+            null;
+          if (resolvedPrimary) {
+            item = resolvedPrimary;
+          }
+          const audioItem = resolved.find((i) => i.type === 'audio');
+          if (audioItem) {
+            this.tryAttachTikTokAudioButton(container, shortcode, 'video', audioItem);
+          }
         }
       }
       if (!item) return false;
@@ -513,6 +724,10 @@ export class InlineButtonManager {
 
   private attachCarouselButtons(): void {
     const ctx = this.getPageContext();
+    if (ctx.platform === 'tiktok') {
+      this.attachTikTokCarouselButtons();
+      return;
+    }
     if (ctx.platform !== 'instagram') return;
 
     const pathname =
@@ -644,6 +859,255 @@ export class InlineButtonManager {
     }
   }
 
+  private attachTikTokCarouselButtons(): void {
+    const postContainers = new Set<HTMLElement>(
+      document.querySelectorAll<HTMLElement>(
+        '[data-e2e="detail-photo"], [data-e2e="browse-video"], [data-e2e="feed-video"]',
+      ),
+    );
+
+    for (const postEl of postContainers) {
+      if (
+        !postEl.matches('[data-e2e="detail-photo"]') &&
+        postEl.querySelector('[data-e2e="detail-photo"]')
+      ) {
+        continue;
+      }
+      if (
+        postEl.querySelector('video') &&
+        !postEl.matches('[data-e2e="detail-photo"]')
+      ) {
+        continue;
+      }
+      if (postEl.closest(`[${CAROUSEL_ATTACHED_ATTR}="1"]`)) continue;
+
+      const shortcode = this.findTikTokShortcode(postEl);
+      const cachedSlides =
+        shortcode && this.lookupCarouselSlides
+          ? this.lookupCarouselSlides(shortcode).filter((i) => i.type === 'photo')
+          : [];
+
+      const existingBtn = postEl.querySelector<HTMLButtonElement>(
+        `[${CAROUSEL_ATTR}="1"]`,
+      );
+      if (existingBtn) {
+        if (cachedSlides.length > 1) {
+          existingBtn.dataset.carouselCount = String(cachedSlides.length);
+          if (!existingBtn.dataset.state || existingBtn.dataset.state === 'idle') {
+            const labelText = this.getCarouselIdleLabel(
+              this.getLanguage(),
+              cachedSlides.length,
+            );
+            const labelEl = existingBtn.querySelector('.fb-bd-label');
+            if (labelEl) labelEl.textContent = labelText;
+            existingBtn.title = labelText;
+            existingBtn.setAttribute('aria-label', labelText);
+          }
+        }
+        continue;
+      }
+
+      if (postEl.getAttribute(CAROUSEL_ATTACHED_ATTR) === '1') {
+        continue;
+      }
+
+      const domImgs = Array.from(
+        postEl.querySelectorAll<HTMLImageElement>('img'),
+      ).filter((img) => !isLikelyAvatarOrIcon(img) && !img.parentElement?.querySelector('video'));
+      const hasSwiperNav = Boolean(
+        postEl.querySelector(
+          '[class*="Swiper" i], [data-e2e="photo-swiper"], button[aria-label*="Next" i], [class*="ArrowRight" i]',
+        ),
+      );
+      const isPhotoCarousel =
+        cachedSlides.length > 1 ||
+        domImgs.length > 1 ||
+        (postEl.matches('[data-e2e="detail-photo"]') && hasSwiperNav && domImgs.length > 0);
+      if (!isPhotoCarousel) continue;
+
+      const mediaHost =
+        postEl.querySelector<HTMLElement>(`[${ATTACHED_ATTR}="1"]`) ||
+        domImgs[0]?.parentElement ||
+        postEl;
+      if (!mediaHost) continue;
+
+      this.prepareContainerPosition(mediaHost);
+      postEl.setAttribute(CAROUSEL_ATTACHED_ATTR, '1');
+
+      const knownCount =
+        cachedSlides.length > 1
+          ? cachedSlides.length
+          : domImgs.length > 1
+            ? domImgs.length
+            : undefined;
+
+      const btn = this.createButton(
+        'carousel',
+        async () => {
+          let slides =
+            shortcode && this.lookupCarouselSlides
+              ? this.lookupCarouselSlides(shortcode).filter((i) => i.type === 'photo')
+              : [];
+
+          if (
+            slides.length <= 1 &&
+            shortcode &&
+            this.resolveTikTokShortcodeAll
+          ) {
+            const resolved = await this.resolveTikTokShortcodeAll(shortcode);
+            const resolvedPhotos = resolved.filter((i) => i.type === 'photo');
+            if (resolvedPhotos.length > 0) {
+              slides = resolvedPhotos;
+            }
+            const audioItem = resolved.find((i) => i.type === 'audio');
+            if (audioItem) {
+              this.tryAttachTikTokAudioButton(
+                mediaHost,
+                shortcode,
+                'photo',
+                audioItem,
+              );
+            }
+          }
+
+          if (slides.length === 0) {
+            slides = this.collectDomTikTokPhotoSlides(postEl, shortcode);
+          }
+
+          if (slides.length === 0) return false;
+
+          if (slides.length > 1) {
+            btn.dataset.carouselCount = String(slides.length);
+          }
+
+          const currentCtx = this.getPageContext();
+          if (this.sendEnqueueDownloads) {
+            const resp = await this.sendEnqueueDownloads(slides, currentCtx);
+            return Boolean(resp?.ok);
+          }
+
+          let anyOk = false;
+          for (const slide of slides) {
+            const resp = await this.sendDownloadSingle(slide, currentCtx);
+            if (resp?.ok) anyOk = true;
+          }
+          return anyOk;
+        },
+        {
+          isCarousel: true,
+          carouselCount: knownCount,
+          shortcode,
+        },
+      );
+
+      mediaHost.appendChild(btn);
+    }
+  }
+
+  private collectDomTikTokPhotoSlides(
+    postEl: HTMLElement,
+    shortcode: string | null,
+  ): MediaItem[] {
+    const slides: MediaItem[] = [];
+    const seen = new Set<string>();
+    const imgs = postEl.querySelectorAll<HTMLImageElement>('img');
+    for (const img of imgs) {
+      if (isLikelyAvatarOrIcon(img)) continue;
+      if (img.parentElement?.querySelector('video')) continue;
+      const item = this.resolvePhotoItem(img);
+      if (!item) continue;
+      const key = `${item.type}:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      slides.push({
+        ...item,
+        shortcode: item.shortcode || shortcode || undefined,
+        slideIndex: item.slideIndex ?? slides.length + 1,
+      });
+    }
+    return slides;
+  }
+
+  private attachTikTokAudioButtons(): void {
+    const ctx = this.getPageContext();
+    if (ctx.platform !== 'tiktok') return;
+
+    const containers = new Set<HTMLElement>(
+      document.querySelectorAll<HTMLElement>(
+        `[${ATTACHED_ATTR}="1"], [data-e2e="browse-video"], [data-e2e="feed-video"], [data-e2e="detail-photo"], div[class*="DivVideoWrapper"]`,
+      ),
+    );
+
+    for (const container of containers) {
+      if (
+        !container.matches('[data-e2e="detail-photo"]') &&
+        !container.matches('div[class*="DivVideoWrapper"]') &&
+        container.querySelector('div[class*="DivVideoWrapper"], [data-e2e="detail-photo"]')
+      ) {
+        continue;
+      }
+
+      const shortcode = this.findTikTokShortcode(container);
+      if (!shortcode) continue;
+
+      const audioItem = this.lookupTikTokAudioItem?.(shortcode) ?? null;
+      if (!audioItem) continue;
+
+      const isPhoto =
+        container.matches('[data-e2e="detail-photo"]') ||
+        Boolean(container.querySelector(`:scope > .${BUTTON_CLASS}[data-variant="photo"]`));
+      this.tryAttachTikTokAudioButton(
+        container,
+        shortcode,
+        isPhoto ? 'photo' : 'video',
+        audioItem,
+      );
+    }
+  }
+
+  private tryAttachTikTokAudioButton(
+    container: HTMLElement,
+    shortcode: string,
+    anchor: 'video' | 'photo',
+    initialAudioItem?: MediaItem | null,
+  ): void {
+    const postRoot = container.closest<HTMLElement>(
+      '[data-e2e="browse-video"], [data-e2e="feed-video"], [data-e2e="detail-photo"]',
+    );
+    if (
+      container.querySelector(`[${AUDIO_ATTR}="1"]`) ||
+      postRoot?.querySelector(`[${AUDIO_ATTR}="1"]`)
+    ) {
+      return;
+    }
+
+    this.prepareContainerPosition(container);
+
+    const btn = this.createButton(
+      'audio',
+      async () => {
+        let audioItem =
+          (shortcode ? this.lookupTikTokAudioItem?.(shortcode) : null) ||
+          initialAudioItem ||
+          null;
+        if (!audioItem && shortcode && this.resolveTikTokShortcodeAll) {
+          const resolved = await this.resolveTikTokShortcodeAll(shortcode);
+          audioItem = resolved.find((i) => i.type === 'audio') || null;
+        }
+        if (!audioItem) return false;
+        const resp = await this.sendDownloadSingle(audioItem, this.getPageContext());
+        return Boolean(resp?.ok);
+      },
+      {
+        isAudio: true,
+        audioAnchor: anchor,
+        shortcode,
+      },
+    );
+
+    container.appendChild(btn);
+  }
+
   private findCarouselHost(
     postEl: HTMLElement,
     carouselTrackUl?: Element,
@@ -728,6 +1192,37 @@ export class InlineButtonManager {
     const ctx = this.getPageContext();
     const isStory = this.isStoryContext();
     const closestLink = img.closest<HTMLAnchorElement>('a[href]');
+
+    if (ctx.platform === 'tiktok') {
+      const shortcode = this.findTikTokShortcode(img);
+      const matched = this.lookupMediaItem({
+        url: src,
+        shortcode,
+        type: 'photo',
+      });
+      if (matched) {
+        return matched;
+      }
+
+      const id = hashFallbackId(src);
+      return {
+        id,
+        platform: 'tiktok',
+        type: 'photo',
+        pageKey: ctx.pageKey,
+        pageName: ctx.pageName,
+        url: src,
+        hdUrl: src,
+        width: img.naturalWidth || undefined,
+        height: img.naturalHeight || undefined,
+        shortcode: shortcode || undefined,
+        permalink: shortcode
+          ? `https://www.tiktok.com/@_/photo/${encodeURIComponent(shortcode)}`
+          : ctx.url,
+        discoveredAt: Date.now(),
+        source: 'dom',
+      };
+    }
 
     if (ctx.platform === 'instagram') {
       const articleLink =
@@ -825,21 +1320,29 @@ export class InlineButtonManager {
     const shortcode =
       ctx.platform === 'instagram'
         ? extractIgShortcodeFromUrl(linkEl?.href) || extractIgShortcodeFromUrl(href)
-        : null;
+        : ctx.platform === 'tiktok'
+          ? this.findTikTokShortcode(container)
+          : null;
 
     const videoId =
       container.getAttribute('data-video-id') ||
       container.closest('[data-video-id]')?.getAttribute('data-video-id') ||
+      (ctx.platform === 'tiktok' ? shortcode : null) ||
       extractVideoIdFromUrl(linkEl?.href) ||
       extractVideoIdFromUrl(href);
 
     const isReel =
-      href.includes('/reel') ||
-      Boolean(linkEl?.href.includes('/reel')) ||
-      ctx.tabType === 'reels';
+      ctx.platform !== 'tiktok' &&
+      (href.includes('/reel') ||
+        Boolean(linkEl?.href.includes('/reel')) ||
+        ctx.tabType === 'reels');
 
     const poster = video?.poster || undefined;
-    const rawVideoSrc = video?.currentSrc || video?.src || '';
+    const rawVideoSrc =
+      video?.currentSrc ||
+      video?.src ||
+      video?.querySelector<HTMLSourceElement>('source[src]')?.src ||
+      '';
     const directHttpSrc =
       rawVideoSrc && /^https?:\/\//i.test(rawVideoSrc) ? rawVideoSrc : '';
 
@@ -868,7 +1371,11 @@ export class InlineButtonManager {
         thumbnailUrl: poster,
         shortcode: shortcode || undefined,
         ...(isStory ? { isStory: true } : {}),
-        permalink: linkEl?.href || href,
+        permalink:
+          linkEl?.href ||
+          (ctx.platform === 'tiktok' && shortcode
+            ? `https://www.tiktok.com/@_/video/${encodeURIComponent(shortcode)}`
+            : href),
         discoveredAt: Date.now(),
         source: 'dom',
       };
@@ -878,7 +1385,7 @@ export class InlineButtonManager {
   }
 
   private createButton(
-    variant: 'photo' | 'video' | 'carousel',
+    variant: 'photo' | 'video' | 'carousel' | 'audio',
     onTrigger: () => Promise<boolean>,
     options?: CreateButtonOptions,
   ): HTMLButtonElement {
@@ -897,11 +1404,21 @@ export class InlineButtonManager {
         btn.dataset.shortcode = options.shortcode;
       }
     }
+    if (options?.isAudio) {
+      btn.setAttribute(AUDIO_ATTR, '1');
+      if (options.audioAnchor) {
+        btn.dataset.audioAnchor = options.audioAnchor;
+      }
+      if (options.shortcode) {
+        btn.dataset.shortcode = options.shortcode;
+      }
+    }
 
+    const idleIcon = variant === 'audio' ? getMusicSvg() : getDownloadSvg();
     const idleLabel = this.getIdleLabelForButton(btn, lang);
     btn.title = idleLabel;
     btn.setAttribute('aria-label', idleLabel);
-    btn.innerHTML = `${getDownloadSvg()}<span class="fb-bd-label">${idleLabel}</span>`;
+    btn.innerHTML = `${idleIcon}<span class="fb-bd-label">${idleLabel}</span>`;
 
     let busy = false;
     let resetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -952,7 +1469,7 @@ export class InlineButtonManager {
         btn.dataset.state = 'idle';
         btn.title = resetLabel;
         btn.setAttribute('aria-label', resetLabel);
-        btn.innerHTML = `${getDownloadSvg()}<span class="fb-bd-label">${resetLabel}</span>`;
+        btn.innerHTML = `${idleIcon}<span class="fb-bd-label">${resetLabel}</span>`;
       }, 2500);
     });
 

@@ -861,7 +861,7 @@ async function startBatchJob(
 ): Promise<BatchJobState> {
   const parsedUrls = parseBatchUrlsInput(rawUrls.join('\n'));
   if (parsedUrls.length === 0) {
-    throw new Error('No valid Facebook or Instagram URLs provided.');
+    throw new Error('No valid Facebook, Instagram, or TikTok URLs provided.');
   }
 
   // Stop any prior batch loop and close leftover temporary tab
@@ -987,6 +987,53 @@ async function clearBatchJob(): Promise<BatchJobState> {
   return cloneBatchJobState();
 }
 
+const TIKTOK_DNR_RULE_ID = 1001;
+
+async function setupTikTokDnrRules(): Promise<void> {
+  try {
+    if (!chrome?.declarativeNetRequest?.updateDynamicRules) {
+      return;
+    }
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: [TIKTOK_DNR_RULE_ID],
+      addRules: [
+        {
+          id: TIKTOK_DNR_RULE_ID,
+          priority: 1,
+          action: {
+            type: 'modifyHeaders',
+            requestHeaders: [
+              {
+                header: 'Referer',
+                operation: 'set',
+                value: 'https://www.tiktok.com/',
+              },
+              {
+                header: 'Origin',
+                operation: 'set',
+                value: 'https://www.tiktok.com',
+              },
+            ],
+          },
+          condition: {
+            requestDomains: [
+              'tiktokcdn.com',
+              'tiktokcdn-us.com',
+              'tiktokv.com',
+              'ibytedtos.com',
+              'byteoversea.com',
+              'muscdn.com',
+            ],
+            resourceTypes: ['xmlhttprequest', 'media', 'image', 'other'],
+          },
+        },
+      ],
+    });
+  } catch {
+    // Ignore in environments or test mocks where declarativeNetRequest is unavailable
+  }
+}
+
 function configureSidePanelBehavior(): void {
   try {
     void chrome.sidePanel
@@ -998,15 +1045,18 @@ function configureSidePanelBehavior(): void {
 }
 
 configureSidePanelBehavior();
+void setupTikTokDnrRules();
 void ensureQueueHydrated();
 
 chrome.runtime.onInstalled.addListener(() => {
   configureSidePanelBehavior();
+  void setupTikTokDnrRules();
   void ensureQueueHydrated();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   configureSidePanelBehavior();
+  void setupTikTokDnrRules();
   void ensureQueueHydrated();
 });
 

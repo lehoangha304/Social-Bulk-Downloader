@@ -1,14 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   applySpeedPreset,
+  cleanTikTokTitle,
   createDefaultSettings,
   detectFacebookPageContext,
   detectInstagramPageContext,
   detectPageContext,
+  detectTikTokPageContext,
   formatDate,
   formatDownloadFilename,
+  getMediaExtension,
+  getMediaTypeFolder,
+  isSupportedPageContext,
   mergeMediaItems,
   parseBatchUrlsInput,
+  resolveDownloadPlan,
   sanitizePathSegment,
 } from './utils';
 import type { MediaItem } from './types';
@@ -114,6 +120,7 @@ describe('shared utils', () => {
   it('applies speed presets and formats dates', () => {
     const defaults = createDefaultSettings();
     expect(defaults.speedPreset).toBe('safe');
+    expect(defaults.tiktokCodecPreference).toBe('h264_first');
     const balanced = applySpeedPreset(defaults, 'balanced');
     expect(balanced.concurrency).toBe(2);
     expect(balanced.scrollDelayMs).toBe(1600);
@@ -253,5 +260,192 @@ describe('shared utils', () => {
       'https://instagr.am/p/C8abc123/',
     ]);
     expect(parseBatchUrlsInput('   \n  ')).toEqual([]);
+  });
+
+  it('detects TikTok page context, tabs, shortlinks, and reserved roots accurately', () => {
+    expect(cleanTikTokTitle('(4) Khaby Lame (@khaby.lame) | TikTok')).toBe(
+      'Khaby Lame (@khaby.lame)',
+    );
+
+    const profileCtx = detectPageContext(
+      'https://www.tiktok.com/@khaby.lame',
+      'Khaby Lame (@khaby.lame) | TikTok',
+    );
+    expect(profileCtx.platform).toBe('tiktok');
+    expect(profileCtx.isTikTok).toBe(true);
+    expect(profileCtx.isFacebook).toBe(false);
+    expect(profileCtx.isInstagram).toBe(false);
+    expect(profileCtx.isSupported).toBe(true);
+    expect(isSupportedPageContext(profileCtx)).toBe(true);
+    expect(profileCtx.pageKey).toBe('tt_khaby.lame');
+    expect(profileCtx.pageName).toBe('Khaby Lame (@khaby.lame)');
+    expect(profileCtx.tabType).toBe('videos');
+
+    const videoCtx = detectTikTokPageContext(
+      'https://www.tiktok.com/@natgeo/video/7345678901234567890',
+    );
+    expect(videoCtx.pageKey).toBe('tt_natgeo');
+    expect(videoCtx.pageName).toBe('@natgeo');
+    expect(videoCtx.tabType).toBe('videos');
+
+    const photoCtx = detectTikTokPageContext(
+      'https://www.tiktok.com/@natgeo/photo/7345678901234567891',
+    );
+    expect(photoCtx.pageKey).toBe('tt_natgeo');
+    expect(photoCtx.tabType).toBe('posts');
+
+    expect(detectTikTokPageContext('https://www.tiktok.com/@natgeo/reposts').tabType).toBe(
+      'reposts',
+    );
+    expect(detectTikTokPageContext('https://www.tiktok.com/@natgeo/favorites').tabType).toBe(
+      'favorites',
+    );
+    expect(detectTikTokPageContext('https://www.tiktok.com/@natgeo/liked').tabType).toBe('liked');
+
+    const reservedRoots = [
+      'foryou',
+      'following',
+      'explore',
+      'friends',
+      'live',
+      'search',
+      'tag',
+      'music',
+    ];
+    for (const root of reservedRoots) {
+      const ctx = detectPageContext(`https://www.tiktok.com/${root}`, 'TikTok - Make Your Day');
+      expect(ctx.platform).toBe('tiktok');
+      expect(ctx.isTikTok).toBe(true);
+      expect(ctx.pageKey).toBe(`tt_${root}`);
+      expect(ctx.tabType).toBe('unknown');
+    }
+
+    const vmCtx = detectPageContext('https://vm.tiktok.com/ZM8abc123/');
+    expect(vmCtx.platform).toBe('tiktok');
+    expect(vmCtx.isTikTok).toBe(true);
+    expect(vmCtx.pageKey).toBe('tt_ZM8abc123');
+
+    const vtCtx = detectPageContext('https://vt.tiktok.com/ZS8xyz999/');
+    expect(vtCtx.platform).toBe('tiktok');
+    expect(vtCtx.isTikTok).toBe(true);
+    expect(vtCtx.pageKey).toBe('tt_ZS8xyz999');
+  });
+
+  it('resolves audio folders, extensions, and download filenames', () => {
+    expect(getMediaTypeFolder('audio')).toBe('audio');
+
+    expect(
+      getMediaExtension({
+        type: 'audio',
+        url: 'https://sf16-ies-music-va.tiktokcdn.com/obj/ies-music/734567890',
+      }),
+    ).toBe('mp3');
+
+    expect(
+      getMediaExtension({
+        type: 'audio',
+        url: 'https://sf16-ies-music-va.tiktokcdn.com/obj/ies-music/track.m4a?x=1',
+      }),
+    ).toBe('m4a');
+
+    expect(
+      getMediaExtension({
+        type: 'audio',
+        url: 'https://sf16-ies-music-va.tiktokcdn.com/obj/ies-music/track.aac',
+      }),
+    ).toBe('aac');
+
+    const audioItem: MediaItem = {
+      id: 'tt_audio_42',
+      platform: 'tiktok',
+      type: 'audio',
+      pageKey: 'tt_natgeo',
+      url: 'https://sf16-ies-music-va.tiktokcdn.com/obj/ies-music/734567890',
+      discoveredAt: new Date(2026, 5, 10).getTime(),
+      source: 'network',
+    };
+    expect(formatDownloadFilename('{page}/{type}/{date}_{id}', audioItem)).toBe(
+      'tt_natgeo/audio/2026-06-10_tt_audio_42.mp3',
+    );
+  });
+
+  it('resolves download plans for audio and TikTok codec preferences and merges TikTok fields', () => {
+    const audioItem: MediaItem = {
+      id: 'aud_1',
+      platform: 'tiktok',
+      type: 'audio',
+      pageKey: 'tt_user',
+      url: 'https://muscdn.com/audio_sd.mp3',
+      hdUrl: 'https://muscdn.com/audio_hd.mp3',
+      discoveredAt: 1000,
+      source: 'network',
+    };
+    expect(resolveDownloadPlan(audioItem, 'auto_hd_mux')).toEqual({
+      mode: 'direct',
+      directUrl: 'https://muscdn.com/audio_hd.mp3',
+    });
+
+    const ttVideo: MediaItem = {
+      id: 'tt_vid_1',
+      platform: 'tiktok',
+      type: 'video',
+      pageKey: 'tt_user',
+      url: 'https://v16.tiktokcdn.com/sd.mp4',
+      hdUrl: 'https://v16.tiktokcdn.com/h264_hd.mp4',
+      hevcUrl: 'https://v16.tiktokcdn.com/bytevc1_uhd.mp4',
+      discoveredAt: 1000,
+      source: 'network',
+    };
+    expect(resolveDownloadPlan(ttVideo, 'auto_hd_mux')).toEqual({
+      mode: 'direct',
+      directUrl: 'https://v16.tiktokcdn.com/h264_hd.mp4',
+    });
+    expect(resolveDownloadPlan(ttVideo, 'auto_hd_mux', 'h264_first')).toEqual({
+      mode: 'direct',
+      directUrl: 'https://v16.tiktokcdn.com/h264_hd.mp4',
+    });
+    expect(resolveDownloadPlan(ttVideo, 'auto_hd_mux', 'highest_bitrate')).toEqual({
+      mode: 'direct',
+      directUrl: 'https://v16.tiktokcdn.com/bytevc1_uhd.mp4',
+    });
+
+    const { items } = mergeMediaItems(
+      [
+        {
+          id: 'tt_vid_1',
+          platform: 'tiktok',
+          type: 'video',
+          pageKey: 'tt_user',
+          url: 'https://v16.tiktokcdn.com/sd.mp4',
+          discoveredAt: 1000,
+          source: 'dom',
+        },
+      ],
+      [
+        {
+          ...ttVideo,
+          musicTitle: 'Original Sound',
+          musicAuthor: 'Creator',
+        },
+      ],
+    );
+    expect(items[0].hevcUrl).toBe('https://v16.tiktokcdn.com/bytevc1_uhd.mp4');
+    expect(items[0].musicTitle).toBe('Original Sound');
+    expect(items[0].musicAuthor).toBe('Creator');
+  });
+
+  it('accepts TikTok domains in parseBatchUrlsInput', () => {
+    const raw = `
+      https://www.tiktok.com/@khaby.lame
+      https://www.tiktok.com/@khaby.lame/
+      https://vm.tiktok.com/ZM8abc123/
+      https://vt.tiktok.com/ZS8xyz999/
+      https://tiktok.com.evil.com/@bad
+    `;
+    expect(parseBatchUrlsInput(raw)).toEqual([
+      'https://www.tiktok.com/@khaby.lame',
+      'https://vm.tiktok.com/ZM8abc123/',
+      'https://vt.tiktok.com/ZS8xyz999/',
+    ]);
   });
 });
