@@ -2,6 +2,14 @@
 
 All notable changes to **Social Bulk Downloader** are documented in this file.
 
+## [1.3.2] - 2026-12-16
+
+### Changed & Added
+- **Minimal Manifest Permissions**: Removed unused `scripting` and `activeTab` permissions from `public/manifest.json`; declared permissions are now strictly `sidePanel`, `downloads`, `storage`, `offscreen`, `tabs`, and `declarativeNetRequest`.
+- **Manifest `homepage_url`**: Added `"homepage_url": "https://lehoangha304.github.io/Social-Bulk-Downloader/"` to `public/manifest.json`.
+- **GitHub Pages Documentation & Interactive Demo Site**: Launched the bilingual (`en`/`vi`) product and documentation website at [https://lehoangha304.github.io/Social-Bulk-Downloader/](https://lehoangha304.github.io/Social-Bulk-Downloader/), automated via `.github/workflows/pages.yml` (`typecheck:website` + `build:website`).
+- **Updated Documentation**: Synced `README.md`, `PRIVACY.md`, and `SECURITY.md` to `v1.3.2` with the cleaned permissions breakdown and live website links.
+
 ## [1.3.1] - 2026-12-16
 
 ### Fixed & Improved

@@ -1,7 +1,8 @@
 # Privacy Policy
 
 **Effective Date:** December 16, 2026  
-**Extension:** Social Bulk Downloader (Manifest V3)
+**Extension:** Social Bulk Downloader `v1.3.2` (Manifest V3)  
+**Website:** [https://lehoangha304.github.io/Social-Bulk-Downloader/](https://lehoangha304.github.io/Social-Bulk-Downloader/)
 
 ## Overview
 
@@ -25,7 +26,7 @@ All extension state is stored strictly on your device inside Chrome's local sand
 
 ## Network & Permissions
 
-- Permissions (`sidePanel`, `downloads`, `storage`, `offscreen`, `scripting`, `activeTab`, `tabs`, `declarativeNetRequest`) and `host_permissions` are restricted exclusively to `facebook.com`, `instagram.com`, `tiktok.com`, and their official media CDNs.
+- Permissions (`sidePanel`, `downloads`, `storage`, `offscreen`, `tabs`, `declarativeNetRequest`) and `host_permissions` are restricted exclusively to `facebook.com`, `instagram.com`, `tiktok.com`, and their official media CDNs.
 - DASH HD video/audio muxing (`mp4box` + `mp4-muxer`) and TikTok media blob assembly run 100% locally inside your browser's Offscreen Document or active tab context.
 
 ## Contact

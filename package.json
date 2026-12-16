@@ -1,6 +1,6 @@
 {
   "name": "social-bulk-downloader",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "private": true,
   "description": "Bulk download Facebook & Instagram photos, carousels, videos, and reels with HD MP4 muxing and Side Panel controls.",
   "type": "module",
@@ -8,6 +8,8 @@
     "dev": "vite build --watch",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "typecheck:website": "tsc -p website/tsconfig.json --noEmit",
+    "build:website": "vite build --config vite.website.config.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },

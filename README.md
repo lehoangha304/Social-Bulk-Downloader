@@ -1,9 +1,12 @@
 # Social Bulk Downloader
 
 [![CI & Release](https://github.com/lehoangha304/Social-Bulk-Downloader/actions/workflows/ci.yml/badge.svg)](https://github.com/lehoangha304/Social-Bulk-Downloader/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-1.3.1-blue)
+[![Website & Demo](https://img.shields.io/badge/Website%20%26%20Demo-GitHub%20Pages-0A66C2?logo=githubpages&logoColor=white)](https://lehoangha304.github.io/Social-Bulk-Downloader/)
+![Version](https://img.shields.io/badge/version-1.3.2-blue)
 ![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+
+> **Live Website, Interactive Demo & Documentation:** [https://lehoangha304.github.io/Social-Bulk-Downloader/](https://lehoangha304.github.io/Social-Bulk-Downloader/)
 
 Open-source Chrome Extension (Manifest V3) for bulk downloading **Facebook**, **Instagram**, and **TikTok** photos, carousels, albums, stories, videos, reels, and MP3 background audio — running **100% locally** inside your browser with zero tracking, zero external servers, and full source-level transparency.
 
@@ -49,8 +52,6 @@ Every permission declared in [`public/manifest.json`](public/manifest.json) is l
 | `downloads` | Saves downloaded photos, videos, audio files, and locally muxed MP4s to your Chrome Downloads folder (`chrome.downloads.download`, `onChanged`, `cancel`, `showDefaultFolder`). |
 | `storage` | Persists user settings (language, speed preset, filters, codec preference, theme) and the resumable download queue snapshot locally in `chrome.storage.local`. |
 | `offscreen` | Creates the hidden MV3 Offscreen Document (`offscreen/offscreen.html`) required for local `mp4box`/`mp4-muxer` DASH MP4 muxing and authenticated `blob:` URL creation (unavailable directly in MV3 service workers). |
-| `scripting` | Declared for Manifest V3 extension script execution support; currently all page scripts are statically declared under `content_scripts` in `manifest.json` with no dynamic `executeScript` calls. |
-| `activeTab` | Scopes active tab detection when you open and interact with the Side Panel on the current Facebook, Instagram, or TikTok tab. |
 | `tabs` | Reads tab URL/state for Side Panel context sync, creates/manages background tabs during **Multi-URL Batch** scans, and relays same-site TikTok blob fetches to an open TikTok tab when needed. |
 | `declarativeNetRequest` | Registers minimal dynamic rule `1001` to attach `Referer: https://www.tiktok.com/` and `Origin: https://www.tiktok.com` headers exclusively to TikTok CDN media/API requests so CDN downloads are not rejected with HTTP `403`. |
 
@@ -80,7 +81,7 @@ Social Bulk Downloader collects **zero personal data** and has **zero external s
 ## Quick Installation / Cài đặt nhanh
 
 ### Option 1: Download Release ZIP (Recommended for Users / Khuyên dùng)
-1. Go to the [GitHub Releases](https://github.com/lehoangha304/Social-Bulk-Downloader/releases) page and download `Social-Bulk-Downloader-v1.3.1.zip`.
+1. Go to the [GitHub Releases](https://github.com/lehoangha304/Social-Bulk-Downloader/releases) page (or visit the [Live Documentation Site](https://lehoangha304.github.io/Social-Bulk-Downloader/#install)) and download `Social-Bulk-Downloader-v1.3.2.zip`.
 2. Extract the `.zip` archive to a permanent folder on your computer (do not delete this folder after loading).
 3. Follow the **Load Unpacked in Chrome** steps below.
 
@@ -130,7 +131,9 @@ npm run build
 ```text
 ├── .github/
 │   ├── ISSUE_TEMPLATE/        # Bug report & feature request templates
-│   ├── workflows/ci.yml       # GitHub Actions CI & tag release ZIP workflow
+│   ├── workflows/
+│   │   ├── ci.yml             # GitHub Actions CI & tag release ZIP workflow
+│   │   └── pages.yml          # GitHub Pages website build & deployment workflow
 │   └── pull_request_template.md
 ├── public/
 │   ├── icons/                 # Extension PNG icons (16, 32, 48, 128)
@@ -142,12 +145,14 @@ npm run build
 │   ├── offscreen/             # Offscreen document, MP4Box/mp4-muxer DASH muxer & blob fetch
 │   ├── shared/                # Shared types, bilingual i18n, IndexedDB history, utilities
 │   └── sidepanel/             # React 19 + Tailwind CSS v4 Side Panel UI
+├── website/                   # GitHub Pages product & interactive documentation site
 ├── CHANGELOG.md
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
 ├── LICENSE                    # MIT License
 ├── PRIVACY.md
-└── SECURITY.md
+├── SECURITY.md
+└── vite.website.config.ts     # Vite config for GitHub Pages static site (`dist-website/`)
 ```
 
 ---

@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Only the latest release line receives security fixes and updates:
+Only the latest release line (`v1.3.2` / `1.3.x`) receives security fixes and updates:
 
 | Version | Supported          |
 | ------- | ------------------ |
@@ -21,6 +21,8 @@ Social Bulk Downloader is designed as a **100% local, auditable Chrome Manifest 
 2. **100% Local Execution & Direct Platform Communication**:
    - All network requests go directly from your browser session to Facebook, Instagram, and TikTok domains/CDNs declared in `public/manifest.json` (`host_permissions`).
    - There are no backend servers, telemetry endpoints, or third-party proxy APIs.
+   - Declared permissions in `public/manifest.json` are strictly minimized to `sidePanel`, `downloads`, `storage`, `offscreen`, `tabs`, and `declarativeNetRequest`.
+   - Public documentation and live transparency reference: [https://lehoangha304.github.io/Social-Bulk-Downloader/](https://lehoangha304.github.io/Social-Bulk-Downloader/).
 3. **Strict `MAIN` / `ISOLATED` World Separation**:
    - `src/injected/interceptor.ts` runs in `world: "MAIN"` strictly to observe page `fetch`/`XHR` responses and SSR hydration JSON on `*.facebook.com`, `*.instagram.com`, and `*.tiktok.com`. It has **zero access to `chrome.*` extension APIs** and passes sanitized metadata to `src/content/content.ts` (`world: "ISOLATED"`) over a scoped `window.postMessage` channel (`WINDOW_BRIDGE_CHANNEL`).
 4. **Minimal Scoped `declarativeNetRequest` Rule (`1001`)**:
