@@ -20,6 +20,7 @@ interface TtWalkContext {
 
 interface TtVideoStream {
   url: string;
+  urls: string[];
   width: number;
   height: number;
   bitrate: number;
@@ -34,9 +35,29 @@ function isHttpUrl(url: string): boolean {
   return /^https?:\/\/\S+/i.test(url);
 }
 
+export function isTikTokWebPageUrl(url: string): boolean {
+  return /^https?:\/\/(?:www\.|m\.)?tiktok\.com\/(?:@[^/]+\/(?:video|photo)\/|v\/|t\/)/i.test(
+    url.trim(),
+  );
+}
+
 function cleanUrl(raw: unknown): string | undefined {
   const unescaped = unescapeFacebookUrl(raw);
-  return isHttpUrl(unescaped) ? unescaped : undefined;
+  if (!isHttpUrl(unescaped) || isTikTokWebPageUrl(unescaped)) {
+    return undefined;
+  }
+  return unescaped;
+}
+
+function deduplicateUrls(urls: string[], exclude?: Set<string>): string[] {
+  const seen = new Set<string>(exclude);
+  const result: string[] = [];
+  for (const url of urls) {
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    result.push(url);
+  }
+  return result;
 }
 
 function nonEmptyString(raw: unknown): string | undefined {
@@ -182,9 +203,11 @@ function extractVideoStreams(video: Record<string, unknown>): {
           ? entry.play_addr
           : undefined;
 
-    const url =
-      extractUrlFromField(playAddr) ??
-      extractUrlFromField(entry.url ?? entry.Url);
+    const urls = deduplicateUrls([
+      ...extractUrlsFromField(playAddr),
+      ...extractUrlsFromField(entry.url ?? entry.Url),
+    ]);
+    const url = urls[0];
     if (!url || seenUrls.has(url)) continue;
     seenUrls.add(url);
 
@@ -209,6 +232,7 @@ function extractVideoStreams(video: Record<string, unknown>): {
 
     const stream: TtVideoStream = {
       url,
+      urls,
       width,
       height,
       bitrate,
@@ -228,7 +252,10 @@ function extractVideoStreams(video: Record<string, unknown>): {
   return { h264Streams, hevcStreams };
 }
 
-function pickBestSlideImageUrl(slide: Record<string, unknown>): string | undefined {
+function extractSlideImageCandidates(slide: Record<string, unknown>): {
+  url: string;
+  fallbackUrls: string[];
+} | undefined {
   const urlCandidates: Array<{ url: string; pixels: number }> = [];
   const seen = new Set<string>();
 
@@ -287,7 +314,27 @@ function pickBestSlideImageUrl(slide: Record<string, unknown>): string | undefin
   const maxPixels = urlCandidates[0].pixels;
   const topTier = urlCandidates.filter((c) => c.pixels === maxPixels);
   const nonHeic = topTier.find((c) => !/\.heic(?:$|\?)/i.test(c.url));
-  return (nonHeic ?? topTier[0]).url;
+  const primary = (nonHeic ?? topTier[0]).url;
+
+  const fallbackCandidates = urlCandidates
+    .filter((c) => c.url !== primary)
+    .sort((a, b) => {
+      const pixelDiff = b.pixels - a.pixels;
+      if (pixelDiff !== 0) return pixelDiff;
+      const aHeic = /\.heic(?:$|\?)/i.test(a.url) ? 1 : 0;
+      const bHeic = /\.heic(?:$|\?)/i.test(b.url) ? 1 : 0;
+      return aHeic - bHeic;
+    })
+    .map((c) => c.url);
+
+  return {
+    url: primary,
+    fallbackUrls: deduplicateUrls(fallbackCandidates, new Set([primary])),
+  };
+}
+
+export function pickBestSlideImageUrl(slide: Record<string, unknown>): string | undefined {
+  return extractSlideImageCandidates(slide)?.url;
 }
 
 function resolveAuthorInfo(
@@ -379,9 +426,12 @@ function extractItemsFromAwemeNode(
   const musicObj = isPlainRecord(obj.music) ? obj.music : undefined;
   const musicTitle = nonEmptyString(musicObj?.title);
   const musicAuthor = nonEmptyString(musicObj?.authorName ?? musicObj?.author);
-  const musicPlayUrl = extractUrlFromField(
-    musicObj?.playUrl ?? musicObj?.play_url,
-  );
+  const musicPlayUrls = deduplicateUrls([
+    ...extractUrlsFromField(musicObj?.playUrl),
+    ...extractUrlsFromField(musicObj?.play_url),
+  ]);
+  const musicPlayUrl = musicPlayUrls[0];
+  const musicFallbackUrls = musicPlayUrls.slice(1);
   const musicCover =
     extractUrlFromField(musicObj?.coverLarge ?? musicObj?.cover_large) ??
     extractUrlFromField(musicObj?.coverMedium ?? musicObj?.cover_medium);
@@ -410,8 +460,9 @@ function extractItemsFromAwemeNode(
 
     imageSlides.forEach((rawSlide, idx) => {
       if (!isPlainRecord(rawSlide)) return;
-      const slideUrl = pickBestSlideImageUrl(rawSlide);
-      if (!slideUrl) return;
+      const slideUrls = extractSlideImageCandidates(rawSlide);
+      if (!slideUrls) return;
+      const { url: slideUrl, fallbackUrls: slideFallbackUrls } = slideUrls;
 
       const width = parsePositiveNumber(
         rawSlide.imageWidth ??
@@ -437,6 +488,7 @@ function extractItemsFromAwemeNode(
         pageKey,
         pageName,
         url: slideUrl,
+        ...(slideFallbackUrls.length > 0 ? { fallbackUrls: slideFallbackUrls } : {}),
         hdUrl: slideUrl,
         thumbnailUrl: slideUrl,
         width: width ? Math.round(width) : undefined,
@@ -462,20 +514,26 @@ function extractItemsFromAwemeNode(
       h264Streams.length > 1 ? h264Streams[h264Streams.length - 1] : undefined;
     const bestHevc = hevcStreams[0];
 
-    const fallbackH264Url =
-      !bestH264
-        ? extractUrlFromField(videoObj.playAddr) ??
-          extractUrlFromField(videoObj.PlayApi) ??
-          extractUrlFromField(videoObj.downloadAddr) ??
-          extractUrlFromField(videoObj.play_addr) ??
-          extractUrlFromField(videoObj.download_addr)
-        : undefined;
+    const directVideoUrls = deduplicateUrls([
+      ...extractUrlsFromField(videoObj.playAddr),
+      ...extractUrlsFromField(videoObj.PlayApi),
+      ...extractUrlsFromField(videoObj.downloadAddr),
+      ...extractUrlsFromField(videoObj.play_addr),
+      ...extractUrlsFromField(videoObj.download_addr),
+    ]);
 
+    const fallbackH264Url = !bestH264 ? directVideoUrls[0] : undefined;
     const hdUrl = bestH264?.url ?? fallbackH264Url ?? bestHevc?.url;
     if (hdUrl) {
       const sdUrl =
         lowestH264 && lowestH264.url !== hdUrl ? lowestH264.url : undefined;
       const hevcUrl = bestHevc?.url;
+
+      const mirrorPool =
+        bestH264 || fallbackH264Url
+          ? [...(bestH264?.urls ?? []), ...directVideoUrls]
+          : [...(bestHevc?.urls ?? [])];
+      const fallbackUrls = deduplicateUrls(mirrorPool, new Set([hdUrl]));
 
       const width =
         bestH264?.width ||
@@ -493,6 +551,7 @@ function extractItemsFromAwemeNode(
         pageKey,
         pageName,
         url: hdUrl,
+        ...(fallbackUrls.length > 0 ? { fallbackUrls } : {}),
         hdUrl,
         ...(sdUrl ? { sdUrl } : {}),
         ...(hevcUrl ? { hevcUrl } : {}),
@@ -524,6 +583,7 @@ function extractItemsFromAwemeNode(
       pageKey,
       pageName,
       url: musicPlayUrl,
+      ...(musicFallbackUrls.length > 0 ? { fallbackUrls: musicFallbackUrls } : {}),
       hdUrl: musicPlayUrl,
       thumbnailUrl: musicCover ?? videoCover,
       shortcode: awemeId,

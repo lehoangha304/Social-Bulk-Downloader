@@ -31,6 +31,21 @@ import {
   type MediaLookupQuery,
 } from './inline-buttons';
 
+const RELAY_CHUNK_BYTES = 1572864; // 1.5 MiB
+const BASE64_SLICE_BYTES = 32768; // 32 KiB
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += BASE64_SLICE_BYTES) {
+    const slice = bytes.subarray(
+      offset,
+      Math.min(offset + BASE64_SLICE_BYTES, bytes.length),
+    );
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
 function sendRuntimeMessage<T = unknown>(
   message: RuntimeMessage,
 ): Promise<RuntimeResponse<T> | undefined> {
@@ -295,11 +310,170 @@ export class ContentController {
             sendResponse({ ok: true });
             return false;
           }
+          case 'CMD_FETCH_MEDIA_RELAY': {
+            void this.handleFetchMediaRelay(message)
+              .then((resp) => {
+                sendResponse(resp);
+              })
+              .catch((err) => {
+                sendResponse({
+                  ok: false,
+                  error:
+                    err instanceof Error
+                      ? err.message
+                      : 'Media relay failed unexpectedly',
+                });
+              });
+            return true;
+          }
           default:
             return false;
         }
       },
     );
+  }
+
+  private async handleFetchMediaRelay(
+    message: Extract<RuntimeMessage, { type: 'CMD_FETCH_MEDIA_RELAY' }>,
+  ): Promise<RuntimeResponse> {
+    const seen = new Set<string>();
+    const candidates: string[] = [];
+    for (const raw of [message.url, ...(message.fallbackUrls ?? [])]) {
+      if (!raw || seen.has(raw)) continue;
+      seen.add(raw);
+      candidates.push(raw);
+    }
+
+    if (candidates.length === 0) {
+      return {
+        ok: false,
+        error: 'No media relay candidate URLs provided',
+        data: { statusCode: undefined },
+      };
+    }
+
+    let lastStatusCode: number | undefined;
+    let lastError = 'All media relay candidates failed';
+
+    for (const candidateUrl of candidates) {
+      let buffer: ArrayBuffer;
+      let mimeType: string;
+
+      try {
+        const res = await fetch(candidateUrl, { credentials: 'include' });
+        lastStatusCode = res.status;
+
+        if (!res.ok) {
+          lastError = `HTTP ${res.status}`;
+          continue;
+        }
+
+        const rawContentType = (
+          res.headers?.get('content-type') || ''
+        ).toLowerCase();
+        if (
+          rawContentType.includes('text/html') ||
+          rawContentType.includes('application/xhtml') ||
+          rawContentType.includes('application/json')
+        ) {
+          lastError = `Unexpected content-type: ${rawContentType}`;
+          continue;
+        }
+
+        buffer = await res.arrayBuffer();
+        if (!buffer || buffer.byteLength === 0) {
+          lastError = 'Empty media response';
+          continue;
+        }
+
+        const headBytes = new Uint8Array(
+          buffer,
+          0,
+          Math.min(buffer.byteLength, 128),
+        );
+        let headText = '';
+        for (let i = 0; i < headBytes.length; i++) {
+          headText += String.fromCharCode(headBytes[i]);
+        }
+        const normalizedHead = headText.trimStart().toLowerCase();
+        if (
+          normalizedHead.startsWith('<!doctype') ||
+          normalizedHead.startsWith('<html')
+        ) {
+          lastError = 'Received HTML document instead of media';
+          continue;
+        }
+
+        const parsedMime = rawContentType.split(';')[0].trim();
+        const defaultMime =
+          message.expectedType === 'audio'
+            ? 'audio/mpeg'
+            : message.expectedType === 'photo'
+              ? 'image/jpeg'
+              : 'video/mp4';
+        mimeType =
+          parsedMime && parsedMime !== 'application/octet-stream'
+            ? parsedMime
+            : defaultMime;
+      } catch (err) {
+        lastError =
+          err instanceof Error ? err.message : 'Media relay fetch failed';
+        continue;
+      }
+
+      const bytes = new Uint8Array(buffer);
+      for (let offset = 0; offset < bytes.length; offset += RELAY_CHUNK_BYTES) {
+        const chunk = bytes.subarray(
+          offset,
+          Math.min(offset + RELAY_CHUNK_BYTES, bytes.length),
+        );
+        const chunkBase64 = uint8ArrayToBase64(chunk);
+        const chunkResp = await sendRuntimeMessage({
+          type: 'OFFSCREEN_RELAY_CHUNK',
+          requestId: message.requestId,
+          chunkBase64,
+        });
+        if (!chunkResp?.ok) {
+          return {
+            ok: false,
+            error:
+              chunkResp?.error || 'Offscreen relay chunk transfer failed',
+            data: { statusCode: lastStatusCode },
+          };
+        }
+      }
+
+      const completeResp = await sendRuntimeMessage<{
+        objectUrl: string;
+        blobSize: number;
+        mimeType: string;
+      }>({
+        type: 'OFFSCREEN_RELAY_COMPLETE',
+        requestId: message.requestId,
+        mimeType,
+        totalBytes: buffer.byteLength,
+      });
+
+      if (!completeResp?.ok) {
+        return {
+          ok: false,
+          error:
+            completeResp?.error || 'Offscreen relay completion failed',
+          data: { statusCode: lastStatusCode },
+        };
+      }
+
+      return {
+        ok: true,
+        data: completeResp.data,
+      };
+    }
+
+    return {
+      ok: false,
+      error: lastError,
+      data: { statusCode: lastStatusCode },
+    };
   }
 
   private setupNavigationWatchers(): void {

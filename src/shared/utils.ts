@@ -706,6 +706,33 @@ export function detectPageContext(
   return detectFacebookPageContext(urlString, pageTitle);
 }
 
+function mergeFallbackUrls(
+  prevUrls?: string[],
+  nextUrls?: string[],
+  primaryUrl?: string,
+  hdUrl?: string,
+): string[] | undefined {
+  if (!prevUrls?.length && !nextUrls?.length) {
+    return undefined;
+  }
+
+  const seen = new Set<string>();
+  if (primaryUrl) seen.add(primaryUrl);
+  if (hdUrl) seen.add(hdUrl);
+
+  const merged: string[] = [];
+  for (const raw of [...(prevUrls ?? []), ...(nextUrls ?? [])]) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    merged.push(trimmed);
+  }
+
+  return merged.length > 0 ? merged : undefined;
+}
+
 /**
  * Merges incoming MediaItem records into an existing list, deduplicating by `${type}:${id}`
  * while preferring higher-resolution URLs and DASH mux streams when available.
@@ -729,14 +756,23 @@ export function mergeMediaItems(
       continue;
     }
 
+    const mergedUrl = next.hdUrl || next.url || prev.url;
+    const mergedHdUrl = next.hdUrl || prev.hdUrl;
+
     const merged: MediaItem = {
       ...prev,
       ...next,
       platform: next.platform || prev.platform,
-      url: next.hdUrl || next.url || prev.url,
-      hdUrl: next.hdUrl || prev.hdUrl,
+      url: mergedUrl,
+      hdUrl: mergedHdUrl,
       sdUrl: next.sdUrl || prev.sdUrl,
       hevcUrl: next.hevcUrl || prev.hevcUrl,
+      fallbackUrls: mergeFallbackUrls(
+        prev.fallbackUrls,
+        next.fallbackUrls,
+        mergedUrl,
+        mergedHdUrl,
+      ),
       thumbnailUrl: next.thumbnailUrl || prev.thumbnailUrl,
       dashVideoUrl: next.dashVideoUrl || prev.dashVideoUrl,
       dashAudioUrl: next.dashAudioUrl || prev.dashAudioUrl,

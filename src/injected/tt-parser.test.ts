@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   extractTikTokMediaFromPayload,
   isTikTokHostname,
+  isTikTokWebPageUrl,
   parseTikTokHydrationScripts,
 } from './tt-parser';
 
@@ -265,6 +266,7 @@ describe('tiktok parser', () => {
       shortcode: '740111222333',
       slideIndex: 1,
       url: 'https://p16-sign.tiktokcdn.com/slide1.jpeg',
+      fallbackUrls: ['https://p19-sign.tiktokcdn.com/slide1_mirror.jpeg'],
       width: 1080,
       height: 1440,
       permalink: 'https://www.tiktok.com/@photo_artist/photo/740111222333',
@@ -368,5 +370,238 @@ describe('tiktok parser', () => {
       authorName: 'sigi_creator',
       createdAt: 1740210000000,
     });
+  });
+
+  it('preserves deduplicated fallbackUrls across video, HEVC-only, photo slides, and companion audio UrlLists', () => {
+    const payload = {
+      itemList: [
+        {
+          id: '760111222333',
+          desc: 'Multi-mirror H264 video',
+          video: {
+            playAddr: 'https://v16-webapp.tiktok.com/mirror_primary.mp4',
+            PlayApi: 'https://v19-webapp.tiktok.com/playapi_mirror.mp4',
+            downloadAddr: 'https://v77-webapp.tiktok.com/download_mirror.mp4',
+            bitrateInfo: [
+              {
+                GearName: 'normal_1080_0',
+                Bitrate: 2000000,
+                CodecType: 'h264',
+                PlayAddr: {
+                  UrlList: [
+                    'https://v16-webapp.tiktok.com/mirror_primary.mp4',
+                    'https://v19-webapp.tiktok.com/mirror_2.mp4',
+                    'https://v77-webapp.tiktok.com/mirror_3.mp4',
+                    'https://v19-webapp.tiktok.com/mirror_2.mp4',
+                  ],
+                  Width: 1080,
+                  Height: 1920,
+                },
+              },
+              {
+                GearName: 'bytevc1_1080_0',
+                Bitrate: 2500000,
+                CodecType: 'bytevc1',
+                PlayAddr: {
+                  UrlList: [
+                    'https://v16-webapp.tiktok.com/hevc_1.mp4',
+                    'https://v19-webapp.tiktok.com/hevc_2.mp4',
+                  ],
+                  Width: 1080,
+                  Height: 1920,
+                },
+              },
+            ],
+          },
+          music: {
+            id: '99112233',
+            title: 'Multi Mirror Beat',
+            playUrl: {
+              UrlList: [
+                'https://sf16-ies-music.tiktokcdn.com/audio_1.mp3',
+                'https://sf19-ies-music.tiktokcdn.com/audio_2.mp3',
+                'https://sf77-ies-music.tiktokcdn.com/audio_3.mp3',
+              ],
+            },
+          },
+        },
+        {
+          id: '760222333444',
+          desc: 'Multi-mirror HEVC-only video',
+          video: {
+            bitrateInfo: [
+              {
+                GearName: 'bytevc1_1080_0',
+                Bitrate: 2400000,
+                CodecType: 'bytevc1',
+                PlayAddr: {
+                  UrlList: [
+                    'https://v16-webapp.tiktok.com/hevc_only_1.mp4',
+                    'https://v19-webapp.tiktok.com/hevc_only_2.mp4',
+                  ],
+                  Width: 1080,
+                  Height: 1920,
+                },
+              },
+            ],
+          },
+        },
+        {
+          id: '760333444555',
+          desc: 'Multi-mirror photo mode',
+          imagePost: {
+            images: [
+              {
+                imageURL: {
+                  urlList: [
+                    'https://p16-sign.tiktokcdn.com/slide_a.heic',
+                    'https://p16-sign.tiktokcdn.com/slide_a.jpeg',
+                    'https://p19-sign.tiktokcdn.com/slide_a_mirror.webp',
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const items = extractTikTokMediaFromPayload(payload, {
+      pageUrl: 'https://www.tiktok.com/@mirror_tester',
+    });
+
+    const h264Video = items.find((i) => i.id === '760111222333');
+    expect(h264Video?.url).toBe('https://v16-webapp.tiktok.com/mirror_primary.mp4');
+    expect(h264Video?.fallbackUrls).toEqual([
+      'https://v19-webapp.tiktok.com/mirror_2.mp4',
+      'https://v77-webapp.tiktok.com/mirror_3.mp4',
+      'https://v19-webapp.tiktok.com/playapi_mirror.mp4',
+      'https://v77-webapp.tiktok.com/download_mirror.mp4',
+    ]);
+
+    const audio = items.find((i) => i.id === 'tt_audio_99112233');
+    expect(audio?.url).toBe('https://sf16-ies-music.tiktokcdn.com/audio_1.mp3');
+    expect(audio?.fallbackUrls).toEqual([
+      'https://sf19-ies-music.tiktokcdn.com/audio_2.mp3',
+      'https://sf77-ies-music.tiktokcdn.com/audio_3.mp3',
+    ]);
+
+    const hevcOnlyVideo = items.find((i) => i.id === '760222333444');
+    expect(hevcOnlyVideo?.url).toBe('https://v16-webapp.tiktok.com/hevc_only_1.mp4');
+    expect(hevcOnlyVideo?.fallbackUrls).toEqual([
+      'https://v19-webapp.tiktok.com/hevc_only_2.mp4',
+    ]);
+
+    const slide = items.find((i) => i.id === '760333444555_s1');
+    expect(slide?.url).toBe('https://p16-sign.tiktokcdn.com/slide_a.jpeg');
+    expect(slide?.fallbackUrls).toEqual([
+      'https://p19-sign.tiktokcdn.com/slide_a_mirror.webp',
+      'https://p16-sign.tiktokcdn.com/slide_a.heic',
+    ]);
+  });
+
+  it('rejects TikTok webpage HTML URLs from video, photo, and audio stream fields', () => {
+    expect(isTikTokWebPageUrl('https://www.tiktok.com/@creator/video/739000111222')).toBe(true);
+    expect(isTikTokWebPageUrl('https://m.tiktok.com/@creator/photo/740111222333')).toBe(true);
+    expect(isTikTokWebPageUrl('https://tiktok.com/v/739000111222.html')).toBe(true);
+    expect(isTikTokWebPageUrl('https://www.tiktok.com/t/ZT8abc123/')).toBe(true);
+    expect(isTikTokWebPageUrl('https://v16-webapp-prime.tiktok.com/stream.mp4')).toBe(false);
+    expect(isTikTokWebPageUrl('https://p16-sign.tiktokcdn.com/slide.jpeg')).toBe(false);
+    expect(isTikTokWebPageUrl('https://sf16-ies-music.tiktokcdn.com/sound.mp3')).toBe(false);
+
+    const payload = {
+      itemList: [
+        {
+          id: '770111222333',
+          video: {
+            playAddr: 'https://www.tiktok.com/@creator/video/770111222333',
+            PlayApi: 'https://m.tiktok.com/@creator/video/770111222333',
+            downloadAddr: 'https://www.tiktok.com/t/ZT8abc123/',
+            bitrateInfo: [
+              {
+                CodecType: 'h264',
+                PlayAddr: {
+                  UrlList: ['https://tiktok.com/v/770111222333.html'],
+                },
+              },
+            ],
+          },
+          music: {
+            id: '112233',
+            playUrl: 'https://www.tiktok.com/@creator/video/770111222333',
+          },
+        },
+        {
+          id: '770222333444',
+          video: {
+            bitrateInfo: [
+              {
+                CodecType: 'h264',
+                PlayAddr: {
+                  UrlList: [
+                    'https://www.tiktok.com/@creator/video/770222333444',
+                    'https://v16-webapp.tiktok.com/valid_stream.mp4',
+                    'https://v19-webapp.tiktok.com/valid_mirror.mp4',
+                  ],
+                },
+              },
+            ],
+          },
+          music: {
+            id: '445566',
+            playUrl: {
+              urlList: [
+                'https://www.tiktok.com/@creator/video/770222333444',
+                'https://sf16-ies-music.tiktokcdn.com/valid_audio.mp3',
+              ],
+            },
+          },
+        },
+        {
+          id: '770333444555',
+          imagePost: {
+            images: [
+              {
+                imageURL: {
+                  urlList: [
+                    'https://www.tiktok.com/@creator/photo/770333444555',
+                    'https://p16-sign.tiktokcdn.com/valid_slide.jpeg',
+                  ],
+                },
+              },
+              {
+                imageURL: {
+                  urlList: ['https://m.tiktok.com/@creator/photo/770333444555'],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const items = extractTikTokMediaFromPayload(payload, {
+      pageUrl: 'https://www.tiktok.com/@creator',
+    });
+
+    // Item 770111222333 has only webpage URLs -> completely rejected (no video, no audio)
+    expect(items.some((i) => i.shortcode === '770111222333')).toBe(false);
+
+    // Item 770222333444 skips webpage URL and uses valid CDN stream + mirror
+    const validVideo = items.find((i) => i.id === '770222333444');
+    expect(validVideo?.url).toBe('https://v16-webapp.tiktok.com/valid_stream.mp4');
+    expect(validVideo?.fallbackUrls).toEqual([
+      'https://v19-webapp.tiktok.com/valid_mirror.mp4',
+    ]);
+
+    const validAudio = items.find((i) => i.id === 'tt_audio_445566');
+    expect(validAudio?.url).toBe('https://sf16-ies-music.tiktokcdn.com/valid_audio.mp3');
+    expect(validAudio?.fallbackUrls).toBeUndefined();
+
+    // Item 770333444555 keeps slide 1 (CDN URL) and drops slide 2 (webpage URL only)
+    const slides = items.filter((i) => i.shortcode === '770333444555');
+    expect(slides).toHaveLength(1);
+    expect(slides[0].url).toBe('https://p16-sign.tiktokcdn.com/valid_slide.jpeg');
+    expect(slides[0].fallbackUrls).toBeUndefined();
   });
 });

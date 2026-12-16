@@ -435,6 +435,7 @@ function mergeRefreshedMediaItem(original: MediaItem, fresh: MediaItem): MediaIt
       ...original,
       url: nextUrl,
       hdUrl: fresh.hdUrl || nextUrl,
+      fallbackUrls: fresh.fallbackUrls,
       thumbnailUrl: fresh.thumbnailUrl || original.thumbnailUrl,
     };
   }
@@ -446,6 +447,7 @@ function mergeRefreshedMediaItem(original: MediaItem, fresh: MediaItem): MediaIt
       ...original,
       url: nextUrl,
       hdUrl: fresh.hdUrl || nextUrl,
+      fallbackUrls: fresh.fallbackUrls,
       thumbnailUrl: fresh.thumbnailUrl || original.thumbnailUrl,
       musicTitle: fresh.musicTitle || original.musicTitle,
       musicAuthor: fresh.musicAuthor || original.musicAuthor,
@@ -467,6 +469,7 @@ function mergeRefreshedMediaItem(original: MediaItem, fresh: MediaItem): MediaIt
     hdUrl: fresh.hdUrl,
     sdUrl: fresh.sdUrl,
     hevcUrl: fresh.hevcUrl,
+    fallbackUrls: fresh.fallbackUrls,
     dashVideoUrl: fresh.dashVideoUrl,
     dashAudioUrl: fresh.dashAudioUrl,
     needsMux: Boolean(
@@ -745,6 +748,21 @@ export interface MuxRequestParams {
 
 export type MuxResponse = Extract<RuntimeMessage, { type: 'OFFSCREEN_MUX_RESULT' }>;
 
+export interface AuthenticatedBlobFetchParams {
+  requestId: string;
+  item: MediaItem;
+  url: string;
+  fallbackUrls?: string[];
+  onProgress: (progress: number, bytesLoaded: number, bytesTotal?: number) => void;
+}
+
+export interface AuthenticatedBlobFetchResult {
+  success: boolean;
+  objectUrl?: string;
+  error?: string;
+  statusCode?: number;
+}
+
 export interface QueueAdapter {
   getSettings: () => ExtensionSettings;
   getPageContext: (pageKey: string) => Partial<PageContext> | undefined;
@@ -757,6 +775,9 @@ export interface QueueAdapter {
   ) => Promise<void>;
   cancelChromeDownload: (downloadId: number) => Promise<void>;
   muxDashStreams: (params: MuxRequestParams) => Promise<MuxResponse>;
+  fetchAuthenticatedBlob?: (
+    params: AuthenticatedBlobFetchParams,
+  ) => Promise<AuthenticatedBlobFetchResult>;
   revokeObjectUrl: (objectUrl: string) => Promise<void>;
   onQueueUpdated: (tasks: DownloadTask[], queuePaused: boolean) => void;
   onTaskCompleted: (task: DownloadTask) => Promise<void>;
@@ -770,7 +791,7 @@ const defaultSleep = (ms: number) =>
   });
 
 const EXPIRED_URL_ERROR_RE =
-  /(?:^|[^0-9])(403|410)(?:[^0-9]|$)|FORBIDDEN|EXPIRED|SERVER_FORBIDDEN|SERVER_BAD_CONTENT/i;
+  /(?:^|[^0-9])(403|410)(?:[^0-9]|$)|FORBIDDEN|EXPIRED|SERVER_FORBIDDEN|SERVER_BAD_CONTENT|HTML_RESPONSE/i;
 const GUARD_ERROR_RE =
   /(?:^|[^0-9])429(?:[^0-9]|$)|TOO_MANY_REQUESTS|RATE_LIMIT|CHECKPOINT|LOGIN_WALL|CAPTCHA/i;
 
@@ -1109,15 +1130,23 @@ export class DownloadQueueManager {
           throw new Error('No downloadable URL found for media item.');
         }
 
-        if (task.item.type === 'photo') {
-          downloadUrl = await this.adapter.resolvePhotoUrl(task.item);
-        }
+        if (
+          inferItemPlatform(task.item) === 'tiktok' &&
+          plan.mode === 'direct' &&
+          this.adapter.fetchAuthenticatedBlob
+        ) {
+          await this.downloadWithRetries(task, downloadUrl, MAX_DOWNLOAD_RETRIES, true);
+        } else {
+          if (task.item.type === 'photo') {
+            downloadUrl = await this.adapter.resolvePhotoUrl(task.item);
+          }
 
-        if (this.isTaskCancelled(task)) {
-          return;
-        }
+          if (this.isTaskCancelled(task)) {
+            return;
+          }
 
-        await this.downloadWithRetries(task, downloadUrl, MAX_DOWNLOAD_RETRIES);
+          await this.downloadWithRetries(task, downloadUrl, MAX_DOWNLOAD_RETRIES);
+        }
       }
 
       if (this.isTaskCancelled(task)) {
@@ -1315,12 +1344,42 @@ export class DownloadQueueManager {
     throw muxError ?? new Error('Offscreen DASH muxing failed and no fallback stream is available.');
   }
 
+  private async startTrackedDownloadForTask(
+    task: DownloadTask,
+    url: string,
+    preserveProgress: boolean,
+  ): Promise<void> {
+    await this.adapter.startDownload(
+      {
+        url,
+        filename: task.filename,
+        conflictAction: 'uniquify',
+      },
+      (bytesLoaded, bytesTotal) => {
+        if (this.isTaskCancelled(task)) return;
+        task.bytesLoaded = bytesLoaded;
+        if (bytesTotal && bytesTotal > 0) {
+          task.bytesTotal = bytesTotal;
+          const pct = Math.min(99, Math.round((bytesLoaded / bytesTotal) * 100));
+          task.progress = preserveProgress ? Math.max(task.progress, pct) : pct;
+        }
+        this.emitQueueUpdated();
+      },
+      (downloadId) => {
+        task.chromeDownloadId = downloadId;
+        this.emitQueueUpdated();
+      },
+    );
+  }
+
   private async downloadWithRetries(
     task: DownloadTask,
     url: string,
     maxRetries: number,
+    useAuthenticatedBlob = false,
   ): Promise<void> {
     let currentUrl = url;
+    let currentFallbackUrls = task.item.fallbackUrls;
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
@@ -1346,31 +1405,58 @@ export class DownloadQueueManager {
           const refreshedUrl = await this.tryRefreshTaskItem(task, currentUrl);
           if (refreshedUrl) {
             currentUrl = refreshedUrl;
+            currentFallbackUrls = task.item.fallbackUrls;
           }
         }
       }
 
       try {
-        await this.adapter.startDownload(
-          {
+        if (useAuthenticatedBlob && this.adapter.fetchAuthenticatedBlob) {
+          const requestId = `blob_${task.id}_${Date.now()}_${attempt}`;
+          const blobResult = await this.adapter.fetchAuthenticatedBlob({
+            requestId,
+            item: task.item,
             url: currentUrl,
-            filename: task.filename,
-            conflictAction: 'uniquify',
-          },
-          (bytesLoaded, bytesTotal) => {
-            if (this.isTaskCancelled(task)) return;
-            task.bytesLoaded = bytesLoaded;
-            if (bytesTotal && bytesTotal > 0) {
-              task.bytesTotal = bytesTotal;
-              task.progress = Math.min(99, Math.round((bytesLoaded / bytesTotal) * 100));
+            fallbackUrls: currentFallbackUrls,
+            onProgress: (progress, bytesLoaded, bytesTotal) => {
+              if (this.isTaskCancelled(task)) return;
+              task.bytesLoaded = bytesLoaded;
+              if (bytesTotal && bytesTotal > 0) {
+                task.bytesTotal = bytesTotal;
+              }
+              if (Number.isFinite(progress)) {
+                task.progress = Math.max(task.progress, Math.min(99, Math.round(progress)));
+              } else if (bytesTotal && bytesTotal > 0) {
+                task.progress = Math.min(99, Math.round((bytesLoaded / bytesTotal) * 100));
+              }
+              this.emitQueueUpdated();
+            },
+          });
+
+          if (!blobResult.success || !blobResult.objectUrl) {
+            const statusPart =
+              typeof blobResult.statusCode === 'number' ? `HTTP ${blobResult.statusCode}` : '';
+            const msg =
+              [statusPart, blobResult.error].filter(Boolean).join(' ') ||
+              'Authenticated blob fetch failed.';
+            throw new Error(msg);
+          }
+
+          const objectUrl = blobResult.objectUrl;
+          try {
+            if (this.isTaskCancelled(task)) {
+              return;
             }
+            task.progress = Math.max(task.progress, 99);
             this.emitQueueUpdated();
-          },
-          (downloadId) => {
-            task.chromeDownloadId = downloadId;
-            this.emitQueueUpdated();
-          },
-        );
+            await this.startTrackedDownloadForTask(task, objectUrl, true);
+            return;
+          } finally {
+            await this.adapter.revokeObjectUrl(objectUrl).catch(() => {});
+          }
+        }
+
+        await this.startTrackedDownloadForTask(task, currentUrl, false);
         return;
       } catch (err) {
         lastError = err;

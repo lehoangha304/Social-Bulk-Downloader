@@ -29,6 +29,8 @@ export interface MediaItem {
   pageName?: string;
   /** Primary playable or viewable URL (full-res image or progressive MP4). */
   url: string;
+  /** Mirror CDN fallback URLs (e.g. TikTok UrlList[1..n]). */
+  fallbackUrls?: string[];
   thumbnailUrl?: string;
   /** Highest quality progressive video or original photo URL. */
   hdUrl?: string;
@@ -325,7 +327,43 @@ export type RuntimeMessage =
   | { type: 'CMD_STOP_SCAN' }
   | { type: 'CMD_GET_PAGE_CONTEXT' }
   | { type: 'CMD_SYNC_DOWNLOADED_IDS'; pageKey: string; downloadedIds: string[] }
+  | {
+      type: 'CMD_FETCH_MEDIA_RELAY';
+      requestId: string;
+      url: string;
+      fallbackUrls?: string[];
+      mediaId: string;
+      expectedType: MediaType;
+    }
   // Background <-> Offscreen
+  | {
+      type: 'OFFSCREEN_FETCH_MEDIA';
+      requestId: string;
+      url: string;
+      fallbackUrls?: string[];
+      mediaId: string;
+      expectedType: MediaType;
+    }
+  | {
+      type: 'OFFSCREEN_FETCH_PROGRESS';
+      requestId: string;
+      mediaId: string;
+      progress: number;
+      bytesLoaded: number;
+      bytesTotal?: number;
+    }
+  | {
+      type: 'OFFSCREEN_FETCH_RESULT';
+      requestId: string;
+      success: boolean;
+      objectUrl?: string;
+      blobSize?: number;
+      mimeType?: string;
+      statusCode?: number;
+      error?: string;
+    }
+  | { type: 'OFFSCREEN_RELAY_CHUNK'; requestId: string; chunkBase64: string }
+  | { type: 'OFFSCREEN_RELAY_COMPLETE'; requestId: string; mimeType: string; totalBytes: number }
   | {
       type: 'OFFSCREEN_MUX_VIDEO';
       requestId: string;

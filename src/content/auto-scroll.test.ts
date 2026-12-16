@@ -1302,3 +1302,266 @@ describe('ContentController GUARD_TRIGGERED & carousel lookup', () => {
     }
   });
 });
+
+describe('ContentController CMD_FETCH_MEDIA_RELAY', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('skips HTML 403 and <!doctype html> candidates and relays valid MP4 binary in 1.5 MiB chunks', async () => {
+    type RuntimeListener = (
+      msg: RuntimeMessage,
+      sender: chrome.runtime.MessageSender,
+      sendResponse: (res: unknown) => void,
+    ) => boolean;
+
+    const listeners: RuntimeListener[] = [];
+    const sentMessages: RuntimeMessage[] = [];
+    const totalBytes = 1572864 + 1024;
+    const mp4Bytes = new Uint8Array(totalBytes);
+    // Standard MP4 ftyp header followed by deterministic payload
+    mp4Bytes.set([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70], 0);
+    for (let i = 8; i < totalBytes; i++) {
+      mp4Bytes[i] = (i * 31 + 7) & 0xff;
+    }
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        lastError: undefined,
+        sendMessage: vi.fn((msg: RuntimeMessage, cb?: (res: unknown) => void) => {
+          sentMessages.push(msg);
+          if (msg.type === 'OFFSCREEN_RELAY_COMPLETE') {
+            cb?.({
+              ok: true,
+              data: {
+                objectUrl: 'blob:https://offscreen/relayed-mp4',
+                blobSize: msg.totalBytes,
+                mimeType: msg.mimeType,
+              },
+            });
+            return;
+          }
+          cb?.({ ok: true });
+        }),
+        onMessage: {
+          addListener: vi.fn((fn: RuntimeListener) => {
+            listeners.push(fn);
+          }),
+        },
+      },
+    });
+
+    const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        fetchCalls.push({ url, init });
+        if (url.includes('forbidden-403')) {
+          return {
+            ok: false,
+            status: 403,
+            headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+            arrayBuffer: async () => new TextEncoder().encode('<html>403</html>').buffer,
+          };
+        }
+        if (url.includes('spoofed-html')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/octet-stream' }),
+            arrayBuffer: async () =>
+              new TextEncoder().encode('<!DOCTYPE html><html>blocked</html>').buffer,
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'video/mp4' }),
+          arrayBuffer: async () => mp4Bytes.buffer.slice(0),
+        };
+      }),
+    );
+
+    const controller = new ContentController();
+    controller.init();
+    expect(listeners.length).toBeGreaterThan(0);
+
+    let asyncResponse: unknown;
+    let resolveResponse!: () => void;
+    const responseDone = new Promise<void>((resolve) => {
+      resolveResponse = resolve;
+    });
+
+    const keepChannelOpen = listeners[0](
+      {
+        type: 'CMD_FETCH_MEDIA_RELAY',
+        requestId: 'relay-1',
+        url: 'https://v16-webapp-prime.tiktok.com/forbidden-403.mp4',
+        fallbackUrls: [
+          'https://v19-webapp-prime.tiktok.com/spoofed-html.mp4',
+          'https://v77-webapp-prime.tiktok.com/valid-video.mp4',
+        ],
+        mediaId: '7350123456789012345',
+        expectedType: 'video',
+      },
+      {} as chrome.runtime.MessageSender,
+      (res) => {
+        asyncResponse = res;
+        resolveResponse();
+      },
+    );
+
+    expect(keepChannelOpen).toBe(true);
+    await responseDone;
+
+    expect(fetchCalls).toHaveLength(3);
+    expect(fetchCalls.map((c) => c.url)).toEqual([
+      'https://v16-webapp-prime.tiktok.com/forbidden-403.mp4',
+      'https://v19-webapp-prime.tiktok.com/spoofed-html.mp4',
+      'https://v77-webapp-prime.tiktok.com/valid-video.mp4',
+    ]);
+    for (const call of fetchCalls) {
+      expect(call.init?.credentials).toBe('include');
+    }
+
+    const chunkMsgs = sentMessages.filter(
+      (m): m is Extract<RuntimeMessage, { type: 'OFFSCREEN_RELAY_CHUNK' }> =>
+        m.type === 'OFFSCREEN_RELAY_CHUNK',
+    );
+    expect(chunkMsgs).toHaveLength(2);
+    expect(chunkMsgs.every((m) => m.requestId === 'relay-1')).toBe(true);
+
+    // Reassemble base64 chunks and verify exact byte-for-byte match
+    const decodedChunks = chunkMsgs.map((m) => {
+      const bin = atob(m.chunkBase64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        arr[i] = bin.charCodeAt(i);
+      }
+      return arr;
+    });
+    expect(decodedChunks[0].length).toBe(1572864);
+    expect(decodedChunks[1].length).toBe(1024);
+
+    const reassembled = new Uint8Array(totalBytes);
+    reassembled.set(decodedChunks[0], 0);
+    reassembled.set(decodedChunks[1], 1572864);
+    expect(reassembled).toEqual(mp4Bytes);
+
+    const completeMsg = sentMessages.find(
+      (m): m is Extract<RuntimeMessage, { type: 'OFFSCREEN_RELAY_COMPLETE' }> =>
+        m.type === 'OFFSCREEN_RELAY_COMPLETE',
+    );
+    expect(completeMsg).toEqual({
+      type: 'OFFSCREEN_RELAY_COMPLETE',
+      requestId: 'relay-1',
+      mimeType: 'video/mp4',
+      totalBytes,
+    });
+
+    expect(asyncResponse).toEqual({
+      ok: true,
+      data: {
+        objectUrl: 'blob:https://offscreen/relayed-mp4',
+        blobSize: totalBytes,
+        mimeType: 'video/mp4',
+      },
+    });
+
+    controller.destroy();
+  });
+
+  it('returns failure with statusCode when all relay candidates fail', async () => {
+    type RuntimeListener = (
+      msg: RuntimeMessage,
+      sender: chrome.runtime.MessageSender,
+      sendResponse: (res: unknown) => void,
+    ) => boolean;
+
+    const listeners: RuntimeListener[] = [];
+    const sentMessages: RuntimeMessage[] = [];
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        lastError: undefined,
+        sendMessage: vi.fn((msg: RuntimeMessage, cb?: (res: unknown) => void) => {
+          sentMessages.push(msg);
+          cb?.({ ok: true });
+        }),
+        onMessage: {
+          addListener: vi.fn((fn: RuntimeListener) => {
+            listeners.push(fn);
+          }),
+        },
+      },
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('json-err')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            arrayBuffer: async () => new TextEncoder().encode('{"error":true}').buffer,
+          };
+        }
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ 'content-type': 'text/html' }),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }),
+    );
+
+    const controller = new ContentController();
+    controller.init();
+
+    let asyncResponse: unknown;
+    let resolveResponse!: () => void;
+    const responseDone = new Promise<void>((resolve) => {
+      resolveResponse = resolve;
+    });
+
+    listeners[0](
+      {
+        type: 'CMD_FETCH_MEDIA_RELAY',
+        requestId: 'relay-fail',
+        url: 'https://v16-webapp-prime.tiktok.com/json-err.mp4',
+        fallbackUrls: ['https://v19-webapp-prime.tiktok.com/403.mp4'],
+        mediaId: '7350000000000000000',
+        expectedType: 'video',
+      },
+      {} as chrome.runtime.MessageSender,
+      (res) => {
+        asyncResponse = res;
+        resolveResponse();
+      },
+    );
+
+    await responseDone;
+
+    expect(
+      sentMessages.some(
+        (m) =>
+          m.type === 'OFFSCREEN_RELAY_CHUNK' ||
+          m.type === 'OFFSCREEN_RELAY_COMPLETE',
+      ),
+    ).toBe(false);
+    expect(asyncResponse).toEqual({
+      ok: false,
+      error: 'HTTP 403',
+      data: { statusCode: 403 },
+    });
+
+    controller.destroy();
+  });
+});

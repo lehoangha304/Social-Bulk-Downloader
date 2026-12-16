@@ -448,4 +448,46 @@ describe('shared utils', () => {
       'https://vt.tiktok.com/ZS8xyz999/',
     ]);
   });
+
+  it('merges and deduplicates fallbackUrls while preserving order', () => {
+    const first: MediaItem = {
+      id: 'tt_fb_1',
+      platform: 'tiktok',
+      type: 'video',
+      pageKey: 'tt_user',
+      url: 'https://v16.tiktokcdn.com/primary.mp4',
+      fallbackUrls: [
+        'https://v19.tiktokcdn.com/mirror1.mp4',
+        'https://v77.tiktokcdn.com/mirror2.mp4',
+        '',
+      ],
+      discoveredAt: 1000,
+      source: 'network',
+    };
+
+    const second: MediaItem = {
+      id: 'tt_fb_1',
+      platform: 'tiktok',
+      type: 'video',
+      pageKey: 'tt_user',
+      url: 'https://v16.tiktokcdn.com/primary.mp4',
+      hdUrl: 'https://v16.tiktokcdn.com/primary_hd.mp4',
+      fallbackUrls: [
+        'https://v77.tiktokcdn.com/mirror2.mp4',
+        'https://v16.tiktokcdn.com/primary_hd.mp4',
+        'https://api16.tiktokv.com/mirror3.mp4',
+      ],
+      discoveredAt: 2000,
+      source: 'network',
+    };
+
+    const { items, addedCount } = mergeMediaItems([first], [second]);
+    expect(addedCount).toBe(0);
+    expect(items).toHaveLength(1);
+    expect(items[0].fallbackUrls).toEqual([
+      'https://v19.tiktokcdn.com/mirror1.mp4',
+      'https://v77.tiktokcdn.com/mirror2.mp4',
+      'https://api16.tiktokv.com/mirror3.mp4',
+    ]);
+  });
 });

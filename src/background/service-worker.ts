@@ -7,6 +7,7 @@ import type {
   ExtensionStateSnapshot,
   GuardAlert,
   MediaItem,
+  MediaType,
   PageContext,
   RuntimeMessage,
   RuntimeResponse,
@@ -21,6 +22,8 @@ import {
   parseBatchUrlsInput,
 } from '@shared/utils';
 import {
+  type AuthenticatedBlobFetchParams,
+  type AuthenticatedBlobFetchResult,
   DownloadQueueManager,
   type MuxRequestParams,
   type MuxResponse,
@@ -54,6 +57,10 @@ const pageContextByPageKey = new Map<string, PageContext>();
 const pendingDownloads = new Map<number, PendingDownloadWaiter>();
 const muxProgressListeners = new Map<string, (progress: number) => void>();
 const pendingMuxWaiters = new Map<string, (result: MuxResponse) => void>();
+type FetchProgressListener = (progress: number, bytesLoaded: number, bytesTotal?: number) => void;
+type OffscreenFetchResult = Extract<RuntimeMessage, { type: 'OFFSCREEN_FETCH_RESULT' }>;
+const fetchProgressListeners = new Map<string, FetchProgressListener>();
+const pendingFetchWaiters = new Map<string, (result: OffscreenFetchResult) => void>();
 
 let currentSettings: ExtensionSettings = createDefaultSettings();
 let settingsLoadedPromise: Promise<void> | null = null;
@@ -192,7 +199,7 @@ async function ensureOffscreenDocument(): Promise<void> {
       await chrome.offscreen.createDocument({
         url: OFFSCREEN_DOCUMENT_PATH,
         reasons: ['BLOBS' as chrome.offscreen.Reason],
-        justification: 'Mux separate DASH video and audio tracks into MP4',
+        justification: 'Fetch authenticated media blobs and mux separate DASH video and audio tracks into MP4',
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -340,6 +347,140 @@ async function revokeOffscreenObjectUrl(objectUrl: string): Promise<void> {
   }
 }
 
+async function fetchMediaViaOffscreen(params: {
+  requestId: string;
+  url: string;
+  fallbackUrls?: string[];
+  mediaId: string;
+  expectedType: MediaType;
+  onProgress: FetchProgressListener;
+}): Promise<AuthenticatedBlobFetchResult> {
+  await ensureOffscreenDocument();
+  fetchProgressListeners.set(params.requestId, params.onProgress);
+
+  const requestMsg: RuntimeMessage = {
+    type: 'OFFSCREEN_FETCH_MEDIA',
+    requestId: params.requestId,
+    url: params.url,
+    fallbackUrls: params.fallbackUrls,
+    mediaId: params.mediaId,
+    expectedType: params.expectedType,
+  };
+
+  try {
+    const response = await new Promise<OffscreenFetchResult>((resolve, reject) => {
+      pendingFetchWaiters.set(params.requestId, resolve);
+
+      chrome.runtime.sendMessage(requestMsg, (reply?: OffscreenFetchResult) => {
+        const lastError = chrome.runtime.lastError;
+        if (lastError) {
+          pendingFetchWaiters.delete(params.requestId);
+          reject(new Error(lastError.message || 'Failed to communicate with offscreen fetcher.'));
+          return;
+        }
+        if (reply && reply.type === 'OFFSCREEN_FETCH_RESULT') {
+          pendingFetchWaiters.delete(params.requestId);
+          resolve(reply);
+        }
+      });
+    });
+
+    return {
+      success: response.success,
+      objectUrl: response.objectUrl,
+      error: response.error,
+      statusCode: response.statusCode,
+    };
+  } finally {
+    pendingFetchWaiters.delete(params.requestId);
+    fetchProgressListeners.delete(params.requestId);
+  }
+}
+
+async function fetchTikTokBlobForTask(
+  params: AuthenticatedBlobFetchParams,
+): Promise<AuthenticatedBlobFetchResult> {
+  let offscreenResult: AuthenticatedBlobFetchResult = { success: false };
+
+  try {
+    offscreenResult = await fetchMediaViaOffscreen({
+      requestId: params.requestId,
+      url: params.url,
+      fallbackUrls: params.fallbackUrls,
+      mediaId: params.item.id,
+      expectedType: params.item.type,
+      onProgress: params.onProgress,
+    });
+    if (offscreenResult.success && offscreenResult.objectUrl) {
+      return { success: true, objectUrl: offscreenResult.objectUrl };
+    }
+  } catch (err) {
+    offscreenResult = {
+      success: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  let finalError = offscreenResult.error;
+  let finalStatusCode = offscreenResult.statusCode;
+
+  // Fallback: relay fetch through an open TikTok tab (same-site credentials + tt_chain_token)
+  try {
+    await ensureOffscreenDocument();
+    const tabs = await chrome.tabs.query({ url: '*://*.tiktok.com/*' });
+    const candidateTabs = [...tabs].sort(
+      (a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)),
+    );
+
+    for (const tab of candidateTabs) {
+      if (typeof tab.id !== 'number') continue;
+      try {
+        const relayResp = (await chrome.tabs.sendMessage(tab.id, {
+          type: 'CMD_FETCH_MEDIA_RELAY',
+          requestId: `${params.requestId}_relay_${tab.id}`,
+          url: params.url,
+          fallbackUrls: params.fallbackUrls,
+          mediaId: params.item.id,
+          expectedType: params.item.type,
+        } satisfies RuntimeMessage)) as
+          | (RuntimeResponse<{
+              objectUrl?: string;
+              blobSize?: number;
+              mimeType?: string;
+              statusCode?: number;
+            }> & { objectUrl?: string })
+          | undefined;
+
+        const objectUrl = relayResp?.data?.objectUrl ?? relayResp?.objectUrl;
+        if (relayResp?.ok && objectUrl) {
+          return { success: true, objectUrl };
+        }
+
+        if (relayResp?.error) {
+          finalError = relayResp.error;
+        }
+        if (typeof relayResp?.data?.statusCode === 'number') {
+          finalStatusCode = relayResp.data.statusCode;
+        }
+      } catch (tabErr) {
+        if (!finalError) {
+          finalError = tabErr instanceof Error ? tabErr.message : String(tabErr);
+        }
+      }
+    }
+  } catch (err) {
+    if (!finalError) {
+      finalError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  return {
+    success: false,
+    statusCode: finalStatusCode,
+    error: finalError || 'Failed to fetch TikTok media blob.',
+  };
+}
+
 function markItemDownloadedInTabs(pageKey: string, mediaId: string, downloaded: boolean): void {
   for (const [, tabState] of tabStates) {
     if (tabState.pageContext?.pageKey !== pageKey) continue;
@@ -428,6 +569,7 @@ const downloadQueue = new DownloadQueueManager({
     cleanupPendingDownload(downloadId)?.reject(new Error('USER_CANCELED'));
   },
   muxDashStreams: muxDashStreamsViaOffscreen,
+  fetchAuthenticatedBlob: fetchTikTokBlobForTask,
   revokeObjectUrl: revokeOffscreenObjectUrl,
   onQueueUpdated: (tasks, queuePaused) => {
     schedulePersistQueueSnapshot();
@@ -1017,6 +1159,7 @@ async function setupTikTokDnrRules(): Promise<void> {
           },
           condition: {
             requestDomains: [
+              'tiktok.com',
               'tiktokcdn.com',
               'tiktokcdn-us.com',
               'tiktokv.com',
@@ -1024,6 +1167,7 @@ async function setupTikTokDnrRules(): Promise<void> {
               'byteoversea.com',
               'muscdn.com',
             ],
+            excludedRequestDomains: ['www.tiktok.com'],
             resourceTypes: ['xmlhttprequest', 'media', 'image', 'other'],
           },
         },
@@ -1524,6 +1668,21 @@ async function handleRuntimeMessage(
       return;
     }
 
+    case 'OFFSCREEN_FETCH_PROGRESS': {
+      const listener = fetchProgressListeners.get(message.requestId);
+      listener?.(message.progress, message.bytesLoaded, message.bytesTotal);
+      return;
+    }
+
+    case 'OFFSCREEN_FETCH_RESULT': {
+      const waiter = pendingFetchWaiters.get(message.requestId);
+      if (waiter) {
+        pendingFetchWaiters.delete(message.requestId);
+        waiter(message);
+      }
+      return;
+    }
+
     default:
       return;
   }
@@ -1538,6 +1697,9 @@ chrome.runtime.onMessage.addListener(
     // Messages handled by Offscreen / Content / SidePanel, or fire-and-forget broadcasts
     if (
       message.type === 'OFFSCREEN_MUX_VIDEO' ||
+      message.type === 'OFFSCREEN_FETCH_MEDIA' ||
+      message.type === 'OFFSCREEN_RELAY_CHUNK' ||
+      message.type === 'OFFSCREEN_RELAY_COMPLETE' ||
       message.type === 'OFFSCREEN_REVOKE_URL' ||
       message.type === 'STATE_SYNC' ||
       message.type === 'ITEMS_UPDATED' ||
@@ -1551,7 +1713,12 @@ chrome.runtime.onMessage.addListener(
       return;
     }
 
-    if (message.type === 'OFFSCREEN_MUX_PROGRESS' || message.type === 'OFFSCREEN_MUX_RESULT') {
+    if (
+      message.type === 'OFFSCREEN_MUX_PROGRESS' ||
+      message.type === 'OFFSCREEN_MUX_RESULT' ||
+      message.type === 'OFFSCREEN_FETCH_PROGRESS' ||
+      message.type === 'OFFSCREEN_FETCH_RESULT'
+    ) {
       void handleRuntimeMessage(message, sender);
       return;
     }

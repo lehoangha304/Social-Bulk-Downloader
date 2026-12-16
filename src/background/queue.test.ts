@@ -891,3 +891,205 @@ describe('Expired media item refresher', () => {
     });
   });
 });
+
+describe('TikTok authenticated blob queue integration', () => {
+  it('uses fetchAuthenticatedBlob, downloads returned objectUrl, updates progress, and always revokes objectUrl', async () => {
+    const fetchRequests: Array<{ url: string; fallbackUrls?: string[] }> = [];
+    const downloadedUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const observedProgress: number[] = [];
+
+    const ttVideo: MediaItem = {
+      id: '739000111222333',
+      platform: 'tiktok',
+      type: 'video',
+      pageKey: 'tt_creator',
+      pageName: '@creator',
+      url: 'https://v16-webapp-prime.tiktok.com/video/primary.mp4',
+      hdUrl: 'https://v16-webapp-prime.tiktok.com/video/primary.mp4',
+      fallbackUrls: [
+        'https://v19-webapp-prime.tiktok.com/video/mirror1.mp4',
+        'https://v16m-webapp.tiktokcdn-us.com/video/mirror2.mp4',
+      ],
+      discoveredAt: 1_700_000_000_000,
+      source: 'network',
+    };
+
+    const { manager, completed, updates } = createHarness(
+      { concurrency: 1, downloadDelayMs: 0, tiktokCodecPreference: 'h264_first' },
+      {
+        getPageContext: () => ({
+          platform: 'tiktok',
+          pageKey: 'tt_creator',
+          pageName: '@creator',
+        }),
+        fetchAuthenticatedBlob: async ({ url, fallbackUrls, onProgress }) => {
+          fetchRequests.push({ url, fallbackUrls });
+          onProgress(45, 450_000, 1_000_000);
+          observedProgress.push(manager.getTasks()[0].progress);
+          return {
+            success: true,
+            objectUrl: 'blob:chrome-extension://test/tiktok-blob-1',
+          };
+        },
+        startDownload: async (opts) => {
+          downloadedUrls.push(opts.url);
+        },
+        revokeObjectUrl: async (objectUrl) => {
+          revokedUrls.push(objectUrl);
+        },
+      },
+    );
+
+    manager.enqueue([ttVideo]);
+    await flushQueueWork(6);
+
+    expect(fetchRequests).toEqual([
+      {
+        url: 'https://v16-webapp-prime.tiktok.com/video/primary.mp4',
+        fallbackUrls: [
+          'https://v19-webapp-prime.tiktok.com/video/mirror1.mp4',
+          'https://v16m-webapp.tiktokcdn-us.com/video/mirror2.mp4',
+        ],
+      },
+    ]);
+    expect(observedProgress).toEqual([45]);
+    expect(downloadedUrls).toEqual(['blob:chrome-extension://test/tiktok-blob-1']);
+    expect(revokedUrls).toEqual(['blob:chrome-extension://test/tiktok-blob-1']);
+    expect(completed).toHaveLength(1);
+    expect(manager.getTasks()[0].status).toBe('completed');
+    expect(updates.length).toBeGreaterThan(0);
+
+    // Also verify objectUrl is revoked in finally even if startDownload throws
+    const failedRevoked: string[] = [];
+    const failDownloadHarness = createHarness(
+      { concurrency: 1, downloadDelayMs: 0 },
+      {
+        fetchAuthenticatedBlob: async () => ({
+          success: true,
+          objectUrl: 'blob:chrome-extension://test/tiktok-blob-fail',
+        }),
+        startDownload: async () => {
+          throw new Error('DISK_FULL');
+        },
+        revokeObjectUrl: async (objectUrl) => {
+          failedRevoked.push(objectUrl);
+        },
+      },
+    );
+
+    failDownloadHarness.manager.enqueue([{ ...ttVideo, id: '739000111222334' }]);
+    await flushQueueWork(8);
+    expect(failedRevoked).toEqual([
+      'blob:chrome-extension://test/tiktok-blob-fail',
+      'blob:chrome-extension://test/tiktok-blob-fail',
+      'blob:chrome-extension://test/tiktok-blob-fail',
+    ]);
+    expect(failDownloadHarness.manager.getTasks()[0].status).toBe('failed');
+  });
+
+  it('refreshes media item and retries when fetchAuthenticatedBlob returns 403 or HTML_RESPONSE, and pauses on 429', async () => {
+    const fetchAttempts: Array<{ url: string; fallbackUrls?: string[] }> = [];
+    const refreshCalls: MediaItem[] = [];
+    const downloadedUrls: string[] = [];
+    const revokedUrls: string[] = [];
+
+    const ttVideo: MediaItem = {
+      id: '739999000111222',
+      platform: 'tiktok',
+      type: 'video',
+      pageKey: 'tt_creator',
+      pageName: '@creator',
+      permalink: 'https://www.tiktok.com/@creator/video/739999000111222',
+      url: 'https://v16-webapp-prime.tiktok.com/expired.mp4',
+      hdUrl: 'https://v16-webapp-prime.tiktok.com/expired.mp4',
+      fallbackUrls: ['https://v19-webapp-prime.tiktok.com/expired_mirror.mp4'],
+      discoveredAt: 1_700_000_000_000,
+      source: 'network',
+    };
+
+    const { manager, completed } = createHarness(
+      { concurrency: 1, downloadDelayMs: 0 },
+      {
+        getPageContext: () => ({
+          platform: 'tiktok',
+          pageKey: 'tt_creator',
+          pageName: '@creator',
+        }),
+        refreshMediaItem: async (item) => {
+          refreshCalls.push(item);
+          return {
+            ...item,
+            url: 'https://v16-webapp-prime.tiktok.com/fresh.mp4',
+            hdUrl: 'https://v16-webapp-prime.tiktok.com/fresh.mp4',
+            fallbackUrls: ['https://v19-webapp-prime.tiktok.com/fresh_mirror.mp4'],
+          };
+        },
+        fetchAuthenticatedBlob: async ({ url, fallbackUrls }) => {
+          fetchAttempts.push({ url, fallbackUrls });
+          if (url.includes('expired')) {
+            return {
+              success: false,
+              statusCode: 403,
+              error: 'HTML_RESPONSE',
+            };
+          }
+          return {
+            success: true,
+            objectUrl: 'blob:chrome-extension://test/tiktok-fresh-blob',
+          };
+        },
+        startDownload: async (opts) => {
+          downloadedUrls.push(opts.url);
+        },
+        revokeObjectUrl: async (objectUrl) => {
+          revokedUrls.push(objectUrl);
+        },
+      },
+    );
+
+    manager.enqueue([ttVideo]);
+    await flushQueueWork(8);
+
+    expect(refreshCalls).toHaveLength(1);
+    expect(fetchAttempts).toEqual([
+      {
+        url: 'https://v16-webapp-prime.tiktok.com/expired.mp4',
+        fallbackUrls: ['https://v19-webapp-prime.tiktok.com/expired_mirror.mp4'],
+      },
+      {
+        url: 'https://v16-webapp-prime.tiktok.com/fresh.mp4',
+        fallbackUrls: ['https://v19-webapp-prime.tiktok.com/fresh_mirror.mp4'],
+      },
+    ]);
+    expect(downloadedUrls).toEqual(['blob:chrome-extension://test/tiktok-fresh-blob']);
+    expect(revokedUrls).toEqual(['blob:chrome-extension://test/tiktok-fresh-blob']);
+    expect(completed).toHaveLength(1);
+    expect(manager.getTasks()[0].status).toBe('completed');
+    expect(manager.getTasks()[0].retryCount).toBe(1);
+
+    // Also verify 429 from fetchAuthenticatedBlob triggers Guard and pauses queue
+    const guardAlerts: GuardAlert[] = [];
+    const guardHarness = createHarness(
+      { concurrency: 1, downloadDelayMs: 0 },
+      {
+        onGuardTriggered: (alert) => {
+          guardAlerts.push(alert);
+        },
+        fetchAuthenticatedBlob: async () => ({
+          success: false,
+          statusCode: 429,
+          error: 'TOO_MANY_REQUESTS',
+        }),
+      },
+    );
+
+    guardHarness.manager.enqueue([{ ...ttVideo, id: '739999000111223' }]);
+    await flushQueueWork(6);
+    expect(guardAlerts).toHaveLength(1);
+    expect(guardAlerts[0].reason).toBe('rate_limit_429');
+    expect(guardAlerts[0].statusCode).toBe(429);
+    expect(guardHarness.manager.isPaused()).toBe(true);
+    expect(guardHarness.manager.getTasks()[0].status).toBe('queued');
+  });
+});
